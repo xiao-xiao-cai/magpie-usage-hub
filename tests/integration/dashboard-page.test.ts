@@ -22,6 +22,7 @@ const row = { sourceId: windows.id, model: '', t: '2026-11-27T08:00:00+08:00', v
   input: 0, output: 0, cacheRead: 11, cacheWrite: 0, reasoning: 0, cacheUnknown: true, cost: null, status: null, durationMs: 0 }
 
 class Control extends EventTarget {
+  id = ''
   hidden = false
   disabled = false
   value = ''
@@ -32,22 +33,36 @@ class Control extends EventTarget {
   children: Control[] = []
   attributes = new Map<string, string>()
   classList = { add() {}, remove() {} }
+  style = { left: '', top: '', height: '', minWidth: '', maxWidth: '', maxHeight: '' }
+  onFocus?: (control: Control) => void
   append(...children: Control[]) { this.children.push(...children) }
   replaceChildren(...children: Control[]) { this.children = children }
   setAttribute(name: string, value: string) { this.attributes.set(name, value) }
+  getAttribute(name: string) { return this.attributes.get(name) ?? null }
   removeAttribute(name: string) { this.attributes.delete(name) }
-  focus() {}
+  toggleAttribute(name: string, enabled: boolean) {
+    if (enabled) this.setAttribute(name, '')
+    else this.removeAttribute(name)
+  }
+  focus() { this.onFocus?.(this) }
+  contains(target: Control) { return target === this || this.children.includes(target) }
+  getBoundingClientRect() { return { left: 8, top: 8, bottom: 32, width: 300, height: 24 } }
+  getClientRects() { return this.hidden ? [] : [this.getBoundingClientRect()] }
+  scrollIntoView() {}
+  requestSubmit() { this.dispatchEvent(new Event('submit', { cancelable: true })) }
 }
 
 function documentHarness() {
   const controls = new Map<string, Control>()
+  const document = Object.assign(new EventTarget(), { activeElement: undefined as Control | undefined,
+    documentElement: { dataset: {}, clientWidth: 390, clientHeight: 900, style: { setProperty() {}, removeProperty() {} } },
+    getElementById: control, querySelector: () => ({ content: queryToken }),
+    createElement: () => new Control(), createElementNS: () => new Control() })
   function control(id: string) {
-    if (!controls.has(id)) controls.set(id, new Control())
+    if (!controls.has(id)) controls.set(id, Object.assign(new Control(), { id, onFocus(node: Control) { document.activeElement = node } }))
     return controls.get(id)!
   }
-  return { control, document: { documentElement: { dataset: {}, style: { setProperty() {} } },
-    getElementById: control, querySelector: () => ({ content: queryToken }),
-    createElement: () => new Control(), createElementNS: () => new Control() } }
+  return { control, document }
 }
 
 function dashboardHarness(search = '', embedded = false) {
@@ -75,13 +90,14 @@ function dashboardHarness(search = '', embedded = false) {
       return pending.promise
     },
   })
-  return { control, requests, displayReads, location, timers, messages,
+  return { control, document, requests, displayReads, location, timers, messages,
     bridge(message: object, sender = window.parent, senderOrigin = origin) {
       window.dispatchEvent(Object.assign(new Event('message'), { origin: senderOrigin, source: sender, data: { magpie: 1, ...message } }))
     },
     sourceCards: () => control('summary-rows').children.map(item => item.children[0]),
     setClock(value: string) { currentTime = Date.parse(value) },
     click(id: string) { control(id).dispatchEvent(new Event('click')) },
+    press(id: string, key: string) { control(id).dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key })) },
     change(id: string, value: string) { control(id).value = value; control(id).dispatchEvent(new Event('change')) },
     params(index: number) { return Object.fromEntries(new URL(requests[index].path, 'https://fixture.example/dashboard/').searchParams) },
     async reply(index: number, data: unknown, status = 200) { requests[index].pending.resolve(Response.json(data, { status })); await Bun.sleep(0) },
@@ -93,6 +109,85 @@ function dashboardHarness(search = '', embedded = false) {
 }
 
 describe('dashboard page', () => {
+  test('defaults legacy and invalid chart links to bars and keeps the inspected bucket when switching shapes', async () => {
+    const ui = dashboardHarness('?chart=invalid&bucket=hour')
+    expect(ui.control('chart-bars').getAttribute('aria-pressed')).toBe('true')
+    expect(new URLSearchParams(ui.location.search).has('chart')).toBe(false)
+    await ui.reply(0, { range, sources: [local] })
+    expect(ui.control('trend-svg').getAttribute('hidden')).toBe('')
+    const first = ui.control('trend-bars').children[0].children[0]
+    expect(first.children.map(segment => Number.parseFloat(segment.style.height)).reduce((sum, height) => sum + height, 0)).toBeCloseTo(100)
+    ui.press('plot', 'Home')
+    const inspected = ui.control('plot').getAttribute('aria-valuetext')
+    ui.click('chart-line')
+    expect(ui.control('trend-svg').getAttribute('hidden')).toBeNull()
+    expect(ui.control('trend-area').getAttribute('d')).toMatch(/^M.+Z$/u)
+    expect(ui.control('plot').getAttribute('aria-valuetext')).toBe(inspected)
+    expect(ui.requests).toHaveLength(1)
+    ui.click('chart-bars')
+    expect(ui.control('trend-svg').getAttribute('hidden')).toBe('')
+    ui.click('chart-line')
+    ui.press('plot', 'Enter')
+    expect(ui.params(1)).toEqual({ via: 'through', from: range.from, to: middle })
+    expect(new URLSearchParams(ui.location.search).get('chart')).toBe('line')
+  })
+
+  test('keeps dense and single buckets reachable and distinguishes zero use from missing prices', async () => {
+    const ui = dashboardHarness('?chart=line&metric=cost&bucket=hour')
+    const dense = Array.from({ length: 96 }, (_, index) => ({
+      from: new Date(Date.parse(range.from) + index * 3_600_000).toISOString(),
+      to: new Date(Date.parse(range.from) + (index + 1) * 3_600_000).toISOString(), totals: empty,
+    }))
+    await ui.reply(0, { range: { ...range, to: dense.at(-1)!.to }, sources: [{ ...local, buckets: dense, totals: empty }] })
+    expect(ui.control('chart-line').getAttribute('aria-pressed')).toBe('true')
+    expect(ui.control('trend-empty').hidden).toBe(true)
+    ui.click('chart-bars')
+    expect(ui.control('trend-bars').children).toHaveLength(96)
+    expect(ui.control('chart-peak').textContent).toBe('峰值 $0.000')
+    ui.press('plot', 'Home')
+    expect(ui.control('plot').getAttribute('aria-valuenow')).toBe('1')
+    ui.press('plot', 'End')
+    expect(ui.control('plot').getAttribute('aria-valuenow')).toBe('96')
+    ui.click('refresh')
+    const unpriced = { ...empty, calls: 2, unpriced: 2 }
+    await ui.reply(1, { range, sources: [{ ...local, buckets: [{ ...range, totals: unpriced }], totals: unpriced }] })
+    expect(ui.control('plot').getAttribute('aria-valuemax')).toBe('1')
+    expect(ui.control('chart-peak').textContent).toBe('暂无已计价费用')
+    expect(ui.control('point-value').textContent).toContain('缺价 2 条')
+    ui.click('chart-line')
+    expect(ui.control('chart-peak').textContent).toBe('暂无已计价费用')
+    expect(ui.control('point-guide').style.left).toBe('50%')
+    expect(ui.control('trend-line').getAttribute('d')).toMatch(/^M500/u)
+    ui.click('refresh')
+    const mixed = { ...unpriced, calls: 3 }
+    await ui.reply(2, { range, sources: [{ ...local, buckets: [{ ...range, totals: mixed }], totals: mixed }] })
+    expect(ui.control('point-value').textContent).toContain('$0.000 已计价 · 缺价 2 条')
+    expect(ui.control('chart-peak').textContent).toBe('峰值 $0.000')
+    expect(ui.requests).toHaveLength(3)
+  })
+
+  test('opens the shared picker, navigates options and restores focus on selection and Escape', async () => {
+    const ui = dashboardHarness()
+    ui.press('via', 'ArrowDown')
+    const picker = ui.control('filter-options')
+    expect(picker.hidden).toBe(false)
+    expect(ui.document.activeElement).toBe(picker)
+    expect(picker.getAttribute('aria-activedescendant')).toBe('filter-option-0')
+    ui.press('filter-options', 'End')
+    expect(picker.getAttribute('aria-activedescendant')).toBe('filter-option-2')
+    ui.press('filter-options', 'ArrowUp')
+    ui.press('filter-options', ' ')
+    expect(ui.control('via-value').textContent).toBe('会话')
+    expect(ui.document.activeElement).toBe(ui.control('via'))
+    expect(ui.params(1).via).toBe('conversation')
+    ui.click('via')
+    ui.press('filter-options', 'Home')
+    ui.press('filter-options', 'Escape')
+    expect(ui.control('via').getAttribute('aria-expanded')).toBe('false')
+    expect(ui.document.activeElement).toBe(ui.control('via'))
+    expect(ui.requests).toHaveLength(2)
+  })
+
   test('loads one gateway summary, aggregates exact amounts and exposes accessible trend points', async () => {
     const ui = dashboardHarness()
     expect(ui.params(0)).toEqual({ via: 'through', period: '7d', bucket: 'day' })
@@ -164,10 +259,11 @@ describe('dashboard page', () => {
     expect(ui.control('kpi-tokens').textContent).toBe('23')
     expect(ui.control('summary-rows').children).toHaveLength(2)
     ui.click('metric-calls')
+    ui.click('chart-line')
     ui.control('model-rows').children[0].children[0].dispatchEvent(new Event('click'))
     const back = new URL(ui.control('settings').href, 'https://fixture.example/dashboard/').searchParams.get('back')!
     expect(Object.fromEntries(new URLSearchParams(back))).toEqual({ view: 'details', period: '30d', via: 'conversation',
-      sourceId: 'local', model: '', metric: 'calls' })
+      sourceId: 'local', model: '', metric: 'calls', chart: 'line' })
     expect(back).not.toContain('secret')
     expect(back).not.toContain(queryToken)
     const restored = dashboardHarness(back)
@@ -179,6 +275,7 @@ describe('dashboard page', () => {
     expect(restored.control('source').value).toBe('local')
     expect(restored.control('summary-rows').children).toHaveLength(2)
     expect(restored.control('metric-calls').attributes.get('aria-pressed')).toBe('true')
+    expect(restored.control('chart-line').attributes.get('aria-pressed')).toBe('true')
     expect(restored.control('register-banner').hidden).toBe(true)
     restored.click('view-details')
     expect(restored.params(2)).toEqual(restored.params(1))
@@ -191,13 +288,13 @@ describe('dashboard page', () => {
     await ui.reply(0, { range, sources: [{ ...local, hasPublishedData: false, totals: empty, buckets: [], models: [] }] })
     expect(ui.control('register-banner').hidden).toBe(false)
     expect(ui.control('register').href.endsWith('#add')).toBe(true)
-    expect(ui.control('usage-empty').textContent).toBe('用量准备中')
+    expect(ui.control('usage-empty-title').textContent).toBe('用量准备中')
     expect(ui.control('kpi-tokens').textContent).toBe('—')
     expect(ui.control('billed').textContent).toBe('—')
     ui.click('refresh')
     await ui.reply(1, { range, sources: [{ ...local, totals: empty, models: [], buckets: [{ ...range, totals: empty }] }, waiting] })
     expect(ui.control('register-banner').hidden).toBe(true)
-    expect(ui.control('usage-empty').textContent).toBe('此时段暂无用量')
+    expect(ui.control('usage-empty-title').textContent).toBe('此时段暂无用量')
     expect(ui.control('kpi-tokens').textContent).toBe('0')
     expect(ui.control('billed').textContent).toBe('$0.000')
     expect(ui.control('summary-rows').children).toHaveLength(2)
@@ -335,7 +432,7 @@ describe('dashboard page', () => {
     await ui.reply(0, { range, sources: [local] })
     ui.click('period-custom')
     ui.control('from').value = '2026-02-30T00:00:00Z'
-    ui.click('apply-range')
+    ui.control('custom-range').requestSubmit()
     expect(ui.control('range-error').textContent).toContain('有效起止')
     expect(ui.requests).toHaveLength(1)
     ui.control('from').value = '2024-01-01T08:00:00+08:00'
@@ -349,7 +446,7 @@ describe('dashboard page', () => {
     expect(ui.params(2)).not.toHaveProperty('bucket')
     await ui.reply(2, { range: custom, sources: [{ ...local, buckets: [] }] })
     expect(ui.control('range-label').textContent).toBe('网关 · 2024年1月1日 08:00 – 11月27日 10:00:23')
-    expect(ui.control('trend-empty').textContent).toContain('上限')
+    expect(ui.control('trend-empty-title').textContent).toContain('上限')
     expect(ui.control('kpi-tokens').textContent).toBe('23')
     expect(ui.requests).toHaveLength(3)
   })

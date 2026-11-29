@@ -57,6 +57,7 @@ function createReceiverWizard(element, update, renewManagement, config, fragment
     }
     if (!restored) fragment(id ? `#add=${encodeURIComponent(id)}` : '#add')
     notice.textContent = ''
+    notice.removeAttribute('data-tone')
     element('copy-notice').textContent = ''
     const messages = { loading: '正在读取中心接收设置…', writing: '正在保存并读回中心设置…',
       read_failed: '暂时无法读取中心设置。请重新读取。', preflight_failed: '保存前无法读取最新设置。可重试。',
@@ -69,6 +70,9 @@ function createReceiverWizard(element, update, renewManagement, config, fragment
       state = next
       if (next.saved) applyDefaults(next.saved)
       notice.textContent = messages[next.result] ?? ''
+      if (['loading', 'writing', 'rebased'].includes(next.result)) notice.setAttribute('data-tone', 'pending')
+      else if (notice.textContent) notice.setAttribute('data-tone', 'error')
+      else notice.removeAttribute('data-tone')
       if (next.differences?.length) notice.textContent += ` 已变更：${next.differences.join('、')}。请核对后继续。`
       if (sourceId && !registering && ['write_failed', 'readback_failed', 'conflict', 'readback_mismatch', 'preflight_failed'].includes(next.result)) {
         notice.textContent = `来源已登记。${notice.textContent}`
@@ -78,6 +82,7 @@ function createReceiverWizard(element, update, renewManagement, config, fragment
         const currentView = options.settingsView(next.saved)
         if ([...draftFields].some(key => String(currentView[key]) !== inputs[key].value)) {
           restoredConflict = true
+          notice.setAttribute('data-tone', 'pending')
           notice.textContent = '中断期间中心设置已更新。请核对已保存值和接收草稿后继续。'
         }
       }
@@ -122,6 +127,7 @@ function createReceiverWizard(element, update, renewManagement, config, fragment
     if (!state?.saved) return
     const endpoint = options.publicEndpoint(inputs.publicEndpoint.value.trim())
     if (!endpoint) {
+      notice.setAttribute('data-tone', 'error')
       notice.textContent = '请填写设备可达的 HTTP(S) 基础地址，使用远程主机名或 IP，并移除凭据、查询和片段。'
       inputs.publicEndpoint.focus()
       return
@@ -133,6 +139,7 @@ function createReceiverWizard(element, update, renewManagement, config, fragment
       return { role: 'center', collectionMode: 'otlp', enabled: true, receiverEnabled: true,
         ingestHost: patch.ingestHost, ingestPort: patch.ingestPort, publicEndpoint: patch.publicEndpoint }
     } catch (error) {
+      notice.setAttribute('data-tone', 'error')
       notice.textContent = error instanceof options.FieldError ? error.message : '请核对中心接收设置。'
       inputs[error?.field]?.focus()
     }
@@ -156,6 +163,7 @@ function createReceiverWizard(element, update, renewManagement, config, fragment
   }
 
   async function confirmListening(revision, endpoint, receipt = false) {
+    notice.setAttribute('data-tone', 'pending')
     notice.textContent = '来源已登记。正在确认中心已采用设置并监听接收端口…'
     const result = await verify(revision)
     retryBind = result === 'failed'
@@ -169,6 +177,7 @@ function createReceiverWizard(element, update, renewManagement, config, fragment
       update()
       if (config.isActive('sources') && !document.activeElement?.closest?.('#config-nav')) element(checkingReceipt ? 'receipt-title' : 'windows-title').focus()
     } else {
+      notice.setAttribute('data-tone', retryBind ? 'error' : 'pending')
       notice.textContent = retryBind ? '来源已登记，中心监听失败。请检查监听 IP 或端口占用，修改后重试。'
         : '来源已登记，尚未确认中心已采用本次设置并开始监听。可重试或查看运行诊断。'
     }
@@ -263,7 +272,8 @@ function createReceiverWizard(element, update, renewManagement, config, fragment
         const value = target === 'windows-values' ? Array.from(content.querySelectorAll('dt'), label =>
           `${label.textContent}: ${label.nextElementSibling.firstChild.textContent}`).join('\n') : content.textContent
         await navigator.clipboard.writeText(value)
-        element('copy-notice').textContent = '已复制。'
+      element('copy-notice').setAttribute('data-tone', 'success')
+      element('copy-notice').textContent = '已复制。'
       } catch {
         if (target === 'header-command') element('header-guide').open = true
         const selection = window.getSelection()
@@ -271,7 +281,8 @@ function createReceiverWizard(element, update, renewManagement, config, fragment
         range.selectNodeContents(content)
         selection.removeAllRanges()
         selection.addRange(range)
-        element('copy-notice').textContent = '已选中文字，请使用系统复制操作。'
+      element('copy-notice').removeAttribute('data-tone')
+      element('copy-notice').textContent = '已选中文字，请使用系统复制操作。'
       }
     })
   }

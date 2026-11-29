@@ -5,7 +5,7 @@
       </header>
       <div id="sources-card" class="panel list-panel config-card">
         <div id="source-availability" class="config-card-body">
-          <p id="sources-notice" class="notice" role="status">正在读取来源…</p>
+          <p id="sources-notice" class="notice status-text" role="status" data-tone="pending">正在读取来源…</p>
           <p id="management-reentry" hidden><button id="resume-management" class="quiet" type="button">重新连接来源管理</button></p>
         </div>
         <p id="sources-empty" class="muted" hidden>尚无已登记的来源。</p>
@@ -47,7 +47,7 @@
             <div><label for="source-digest">上报令牌的 SHA-256 摘要</label><small id="source-digest-hint">在要接入的 Windows 设备生成专用令牌，并粘贴输出的 64 位摘要。</small></div>
             <input id="source-digest" type="password" maxlength="64" autocomplete="off" spellcheck="false" aria-describedby="source-digest-hint">
           </div>
-          <details id="token-guide" class="config-card-body"><summary>在设备上生成令牌与摘要</summary><p>在 Windows PowerShell 执行命令。保留此窗口，稍后用其中的令牌配置请求头。</p><pre><code id="token-command">$bytes = New-Object byte[] 32
+          <details id="token-guide" class="config-card-body"><summary class="disclosure">在设备上生成令牌与摘要</summary><p>在 Windows PowerShell 执行命令。保留此窗口，稍后用其中的令牌配置请求头。</p><pre><code id="token-command">$bytes = New-Object byte[] 32
 $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
 try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
 $usageHubToken = [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
@@ -83,7 +83,7 @@ try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(
           <div class="config-row"><dt>Request and response content</dt><dd>Metadata only</dd></div>
           <div class="config-row"><dt>Trace agent conversations</dt><dd>按需开启以采集会话用量</dd></div>
         </dl>
-        <details id="header-guide" class="config-card-body"><summary>在设备上生成 OTLP 请求头</summary>
+        <details id="header-guide" class="config-card-body"><summary class="disclosure">在设备上生成 OTLP 请求头</summary>
           <p>在生成令牌的 PowerShell 窗口执行命令，再粘贴到 OTLP headers。</p>
           <pre><code id="header-command">"Authorization=Bearer%20$usageHubToken" | Set-Clipboard</code></pre>
         </details>
@@ -98,9 +98,9 @@ try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(
         <div class="config-card-body config-actions"><button id="go-windows" type="button">返回 Windows 配置</button><button id="refresh-receipt" class="primary" type="button">核对上报状态</button></div>
       </section>
       <div id="source-feedback">
-        <p id="copy-notice" class="notice" role="status"></p>
-        <p id="receiver-notice" class="notice" role="status"></p>
-        <p id="source-notice" class="notice" role="status"></p>
+        <p id="copy-notice" class="notice status-text" role="status"></p>
+        <p id="receiver-notice" class="notice status-text" role="status"></p>
+        <p id="source-notice" class="notice status-text" role="status"></p>
         <div class="config-actions">
           <button id="reload-receiver" type="button" hidden>重新读取中心设置</button>
           <button id="review-receiver" type="button" hidden>采用最新设置并保留草稿</button>
@@ -125,7 +125,7 @@ try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes(
           <button id="revoke-pending" type="button" hidden>撤销待用令牌</button>
           <button id="revoke-all" type="button" hidden>撤销全部令牌</button>
         </div>
-        <p id="credential-notice" class="notice config-card-body" role="status"></p>
+        <p id="credential-notice" class="notice config-card-body status-text" role="status"></p>
       </section>
       <section id="source-connection" class="panel config-card" aria-labelledby="connection-heading" hidden>
         <h3 id="connection-heading" class="section-heading config-card-title">设备接入</h3>

@@ -34,18 +34,32 @@ let request
 let poll
 let readFailed = false
 
+function statusText(id, text, tone) {
+  const node = byId(id)
+  node.textContent = text
+  if (tone) node.setAttribute('data-tone', tone)
+  else node.removeAttribute('data-tone')
+}
+
+function phaseTone(phase) {
+  if (phase === 'blocked') return 'error'
+  if (phase === 'ready') return 'success'
+  if (phases.has(phase) && phase !== 'disabled') return 'pending'
+}
+
 function showStatus(status) {
   const matches = !savedRevision || status.loadedRevision === savedRevision
   const applied = !savedRevision || status.appliedRevision === savedRevision
   byId('status').hidden = !matches
   if (!matches) {
     byId('collector').hidden = true
-    byId('notice').textContent = '等待宿主读取保存的修订。可刷新，或返回配置页核对设置。'
+    statusText('notice', '等待宿主读取保存的修订。可刷新，或返回配置页核对设置。', 'pending')
     return
   }
   byId('runtime-heading').textContent = status.role === 'center' ? '中心服务' : '插件宿主'
-  byId('receiver').textContent = ({ off: '已关闭', listening: '监听中', failed: '启动失败' })[status.receiver] ?? '未知'
-  byId('phase').textContent = phases.get(status.phase) ?? '状态未知'
+  statusText('receiver', ({ off: '已关闭', listening: '监听中', failed: '启动失败' })[status.receiver] ?? '未知',
+    ({ listening: 'success', failed: 'error' })[status.receiver])
+  statusText('phase', phases.get(status.phase) ?? '状态未知', phaseTone(status.phase))
   byId('loaded-revision').textContent = usageHubOptions.revision(status.loadedRevision) || '暂无修订号'
   byId('applied-revision').textContent = usageHubOptions.revision(status.appliedRevision) || '暂无采用记录'
   showTime('retry', Boolean(status.retryAt), status.retryAt, '')
@@ -55,7 +69,7 @@ function showStatus(status) {
     migration_required: '请返回配置页，核对中心设置并保存。',
     disabled: '请在中心设置启用本机采集与用量看板。',
   })[status.phase]
-  byId('notice').textContent = phaseNotice ?? (applied ? '' : '宿主已读取设置，正在等待后台采用。')
+  statusText('notice', phaseNotice ?? (applied ? '' : '宿主已读取设置，正在等待后台采用。'), status.phase === 'migration_required' || !applied ? 'pending' : undefined)
 }
 
 function showCollector(status) {
@@ -63,7 +77,8 @@ function showCollector(status) {
   byId('collector').hidden = !active
   if (!active) return
   const syncPhase = status.syncPhase === 'sync' && status.hasMore ? '追赶中' : syncPhases.get(status.syncPhase)
-  byId('collector-phase').textContent = status.collectorPhase === 'ready' ? syncPhase ?? '等待首次采集' : phases.get(status.collectorPhase)
+  statusText('collector-phase', status.collectorPhase === 'ready' ? syncPhase ?? '等待首次采集' : phases.get(status.collectorPhase),
+    status.collectorPhase === 'ready' && (status.syncPhase !== 'sync' || status.hasMore) ? 'pending' : phaseTone(status.collectorPhase))
   showTime('last-sync', true, status.lastSyncedAt, '暂无')
   showTime('last-page', true, status.lastPageAt, '暂无')
   showTime('collector-retry', Boolean(status.collectorRetryAt), status.collectorRetryAt, '')
@@ -88,7 +103,7 @@ async function refresh() {
   request?.abort()
   const current = new AbortController()
   request = current
-  if (!lastStatus) byId('notice').textContent = '正在读取后台状态…'
+  if (!lastStatus) statusText('notice', '正在读取后台状态…', 'pending')
   try {
     await config.waitForService()
     if (current.signal.aborted) return
@@ -106,8 +121,8 @@ async function refresh() {
   } catch {
     if (request === current) {
       readFailed = true
-      byId('notice').textContent = lastStatus ? '刷新失败。当前显示上次读取的状态，可重试。'
-        : '暂时无法读取后台状态。请刷新，或检查 Magpie 插件日志。'
+      statusText('notice', lastStatus ? '刷新失败。当前显示上次读取的状态，可重试。'
+        : '暂时无法读取后台状态。请刷新，或检查 Magpie 插件日志。', 'error')
     }
   } finally {
     if (request === current) request = undefined

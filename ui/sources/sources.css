@@ -19,7 +19,8 @@
 #source-fields > .config-row, #rotation-form > .config-row { border-block-start: 1px solid var(--line-2); }
 #source-form-title[hidden] + #source-fields > #name-field { border-block-start: 0; }
 #editor pre { overflow: auto; padding: 8px 10px; background: var(--pill); border-radius: 8px; }
-#editor summary { cursor: pointer; }
+#editor summary::after { margin-inline-start: auto; }
+#editor summary:hover { color: var(--fg); }
 #windows-values dd { justify-content: flex-end; }
 #windows-values code { min-width: 0; }
 #windows-values .config-row:first-child { border-block-start: 1px solid var(--line-2); }
@@ -34,7 +35,7 @@
 #saved-receiver { margin: 0; }
 #receiver-summary p { flex: 1 1 20rem; }
 #latest-source, #saved-receiver, #source-title, #source-identity { overflow-wrap: anywhere; }
-.notice { margin: 0; font-size: 12px; color: var(--fg-2); }
+.notice { margin: 0; font-size: 12px; color: var(--fg-2); overflow-wrap: anywhere; }
 #credential-notice:not(:empty) { padding: 8px 14px; }
 .notice:not(:empty) + .notice:not(:empty) { margin-block-start: 4px; }
 #source-availability { border-block-start: 0; }

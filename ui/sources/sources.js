@@ -257,7 +257,11 @@ function rowFor(source) {
   const row = document.createElement('li')
   row.className = 'source-list-row'
   appendCell(row, source.name, 'source-list-name')
-  appendCell(row, sourceStatus(source), 'source-list-status')
+  const status = sourceStatus(source)
+  const statusCell = appendCell(row, status, 'source-list-status status-text')
+  if (['已收到用量', '已同步'].includes(status)) statusCell.setAttribute('data-tone', 'success')
+  else if (status === '暂失联') statusCell.setAttribute('data-tone', 'error')
+  else if (!['已暂停', '历史来源'].includes(status)) statusCell.setAttribute('data-tone', 'pending')
   appendCell(row, formatTime(source.transport === 'otlp' ? source.lastPageAt : source.lastSeenAt) || '暂无活动', 'source-list-time')
   const actions = appendCell(row, '', 'source-list-action')
   const button = document.createElement('button')
@@ -336,7 +340,10 @@ async function loadSources() {
       receiver.close()
       showEditor(recovered)
       notice.textContent = '请先启用来源并登记上报凭据。'
-    } else notice.textContent = '已确认原设备登记成功。请继续核对中心接收设置。'
+      } else {
+        notice.setAttribute('data-tone', 'success')
+        notice.textContent = '已确认原设备登记成功。请继续核对中心接收设置。'
+      }
     byId('sources-notice').textContent = ''
     return
   }
@@ -388,6 +395,7 @@ function expireManagement() {
   stale = true
   managementExpired = true
   const hasDraft = Object.keys(draft()).length || receiver.dirty
+  byId('sources-notice').setAttribute('data-tone', 'error')
   byId('sources-notice').textContent = hasDraft ? '管理会话已失效。请先备份草稿；重新打开后需重新填写。' : '管理会话已失效。请重新打开来源管理。'
   byId('resume-management').textContent = hasDraft ? '放弃当前草稿并重新打开' : '重新打开来源管理'
 }
@@ -409,15 +417,20 @@ async function refresh() {
   confirmation = undefined
   busy = true
   controls()
-  if (!snapshot) byId('sources-notice').textContent = '正在读取来源…'
+  if (!snapshot) {
+    byId('sources-notice').setAttribute('data-tone', 'pending')
+    byId('sources-notice').textContent = '正在读取来源…'
+  }
   try {
     if (readFailed) void config.reconnect()
     await config.waitForService()
+    byId('sources-notice').removeAttribute('data-tone')
     await loadSources()
     readFailed = false
   } catch (error) {
     stale = true
     readFailed = ![403, 404].includes(error?.cause?.status)
+    byId('sources-notice').setAttribute('data-tone', 'error')
     if (error?.cause?.status === 403) expireManagement()
     else if (error?.cause?.status === 404) byId('sources-notice').textContent = '来源管理暂不可用。请在中心设置核对采集状态。'
     else byId('sources-notice').textContent = snapshot ? '刷新失败。当前显示上次读取的来源，可重试。' : '暂时无法读取来源。请刷新重试。'
@@ -434,6 +447,7 @@ async function mutate(body, receiverPatch) {
   confirmation = undefined
   busy = true
   controls()
+  notice.setAttribute('data-tone', 'pending')
   notice.textContent = '正在提交来源变更…'
   try {
     const next = await callSource({ ...body, revision: baseRevision })
@@ -445,11 +459,13 @@ async function mutate(body, receiverPatch) {
     const { rotation, ...settings } = previousDraft
     if (body.action !== 'create' && body.action !== 'update') restore(settings)
     if (rotation && body.action !== 'rotate') restore({ rotation })
+    notice.setAttribute('data-tone', 'success')
     notice.textContent = successText[body.action]
     focusSourceTitle()
     if (receiverPatch) await receiver.finish(source.id, receiverPatch)
   } catch (error) {
     const { status, code } = error?.cause ?? {}
+    notice.setAttribute('data-tone', 'error')
     if (code === 'source_revision_conflict' || code === 'source_not_found' || code === 'source_id_in_use') {
       stale = true
       needsReview = true
@@ -480,6 +496,7 @@ async function mutate(body, receiverPatch) {
 function digestFrom(field, feedback = notice) {
   const value = field.value.trim()
   if (/^[0-9a-f]{64}$/i.test(value)) return value.toLowerCase()
+  feedback.setAttribute('data-tone', 'error')
   feedback.textContent = '请填写 64 位十六进制的令牌摘要。'
   field.focus()
 }
@@ -522,6 +539,7 @@ byId('resume-management').addEventListener('click', () => {
 bindSubmit(form, byId('save-source'), () => {
   const name = fields.name.value.trim()
   if (!name || [...name].length > 80 || /[\p{Cc}\p{Cf}]/u.test(name)) {
+    notice.setAttribute('data-tone', 'error')
     notice.textContent = '请填写 1 至 80 个字符的有效来源名称。'
     fields.name.focus()
     return

@@ -45,7 +45,7 @@ const usageHubOptions = (() => {
     const params = new URLSearchParams(typeof raw === 'string' ? raw : '')
     const filters = new URLSearchParams()
     for (const [key, choices] of Object.entries({ view: ['overview', 'details'], period: ['today', '7d', '30d'],
-      via: ['through', 'conversation', 'all'], metric: ['tokens', 'calls', 'cost'], bucket: ['hour', 'day'],
+      via: ['through', 'conversation', 'all'], metric: ['tokens', 'calls', 'cost'], bucket: ['hour', 'day'], chart: ['line'],
     })) {
       const value = params.get(key)
       if (choices.includes(value)) filters.set(key, value)

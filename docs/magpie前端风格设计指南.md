@@ -59,7 +59,7 @@ R1.2 插件页不能假设自己有完整主题：宿主只推 15 个 token（§
 
 R2.1 深色不重设的 5 个变量必须保持同值：`--font`、`--code`、`--mark`、`--x-mark`、`--find-gap`。（`app.css:57-97`）
 
-R2.2 `color-scheme: light only` 必须保留，否则 Windows WebView2 的系统强制反色会把深色主题二次反转。（`app.css:117-119`）
+R2.2 Magpie 应用外壳使用 `color-scheme: light only`，控制 Windows WebView2 的自动配色。插件文档由主题桥按当前主题设为 `dark` 或 `light only`，无宿主值的首帧按系统偏好选择。（`app.css:117-119`、`internal/gui/pagebridge.js:105-111`）
 
 ### 2.2 表面与线
 
@@ -716,15 +716,16 @@ R9.3 数字与单位相邻的两种正确写法：中文单位 `7 天`、`90 天
 
 如果目标是把一个用量看板做成 Magpie 插件页，这一章是硬约束，§2–§9 描述的是你**要模仿**的对象，而这里描述的是你**实际拥有**的东西。三层限制叠加：iframe 沙箱、CSP 白名单、只推送 15 个变量的主题桥。（`internal/gui/assets/pluginpages.js:78-86`、`internal/gui/pluginpage.go:257-272`）
 
-### 10.1 上下文：一条被三重限制的 iframe
+### 10.1 静态入口与 Web 页面服务
 
 | 层 | 事实 | 出处 |
 | --- | --- | --- |
 | 沙箱 | `sandbox="allow-scripts"`、`referrerpolicy="no-referrer"`、`allow=""` | `pluginpages.js:78-86` |
-| CSP | `default-src 'none'`，只放开自身脚本（内联脚本需带 hash）、内联样式、自身字体与图片（含 `data:`） | `pluginpage.go:257-272` |
-| 主题 | 宿主 `postMessage` 推送 15 个 `--magpie-*` 值，无样式表可继承 | `pluginpages.js:31`、`pagebridge.js:207-215` |
+| 静态入口 | `default-src 'none'`，按 CSP 放开自身脚本、内联样式、字体与图片。桌面端的中心设置回退页也走此入口。 | `pluginpage.go:257-272` |
+| Web 页面服务 | 宿主把 `/_magpie/service/` 转发到 Bun 的回环端口，对响应追加 `sandbox allow-scripts; frame-ancestors 'self'`，并替换连接策略里的 `self`。 | `pageservice.go:27-71`、`pageservice.go:147-174` |
+| 主题 | 宿主 `postMessage` 发送 15 个主题值。静态入口由 `pagebridge.js` 写入，Usage Hub 的 Web 服务页由 `ui/host.js` 写入。 | `pluginpages.js:31-53`、`internal/gui/pagebridge.js:105-111` |
 
-R10.1 插件页没有任何 Magpie 样式表可继承，唯一基线是宿主注入的 `:where()` 零特异性表（§10.6）。所有视觉都必须自己写，包括字体、圆角、阴影、空态。
+R10.1 插件为独立文档。静态桥提供 `:where()` 基线（§10.6），Web 页面服务自带样式。插件在自己的样式表里定义字体、圆角、空态和控件细节。
 
 R10.2 插件页的 token 读自 `documentElement`，因此 `body.panel` 的面板态表面覆盖（`--bg #f2f2f5`、`--card #ffffff`、`--pill #ffffff`）**不会**到达插件——插件在面板里拿到的仍是窗口色。（`app.css:179-196` 的作用域 vs `pluginpages.js:31-45` 的取值方式）
 
@@ -738,7 +739,7 @@ R10.2 插件页的 token 读自 `documentElement`，因此 `body.panel` 的面�
 | `--magpie-fg-2` | `#4b4b53` | `#b9b9c1` | 次文、标签 |
 | `--magpie-muted` | `#85858d` | `#9c9ca6` | 辅助说明 |
 | `--magpie-faint` | `#b9b9c2` | `#90909a` | 最弱：轴刻度、峰值 |
-| `--magpie-line` | `#e3e3e8` | `#333339` | 外框、分隔（≥3:1） |
+| `--magpie-line` | `#e3e3e8` | `#333339` | 外框、分隔。提高对比度的要求见 §2.5。 |
 | `--magpie-accent` | `#4f46e5` | `#a5b4fc` | 强调、图表主色 |
 | `--magpie-accent-soft` | `#eeedfd` | `#2b2c47` | 强调底、选中行 |
 | `--magpie-accent-fg` | `#ffffff` | `#14142a` | 强调块上的文字 |
@@ -748,7 +749,7 @@ R10.2 插件页的 token 读自 `documentElement`，因此 `body.panel` 的面�
 | `--magpie-font` | 系统 UI 栈 | 同 | 正文字体 |
 | `--magpie-code` | 等宽栈 | 同 | 代码、ID |
 
-R10.3 一定要写 `var(--magpie-<name>)`，不要写 `var(--bg)`：宿主只写 `--magpie-*`，裸名在插件页里无定义，会静默失效（渲染成继承值而不是报错）。（`pluginpages.js:31`）
+R10.3 在插件样式表用 `--magpie-*` 读取宿主值，可集中映射为 `--bg` 等本地变量并提供兜底值。（`pluginpages.js:31`）
 
 R10.4 `--accent` 与 `--accent-fg` 必须成对使用：深色下 `accent` 变成浅紫 `#a5b4fc`、`accent-fg` 变成近黑 `#14142a`。写死 `background: var(--magpie-accent); color: #fff` 在深色下会得到「浅紫底白字」。
 
@@ -767,7 +768,7 @@ R10.6 语义色只有 `green`/`red`/`amber` 三个纯色，没有 Magpie 的 `--
 
 R10.7 `--magpie-font`/`--magpie-code` 可能是空串（宿主取不到值时）。字体栈必须自己兜底：`var(--magpie-font, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif)`。
 
-### 10.3 CSP 决定技术选型
+### 10.3 静态入口的 CSP
 
 | 能力 | 可用 | 后果 |
 | --- | --- | --- |
@@ -779,19 +780,23 @@ R10.7 `--magpie-font`/`--magpie-code` 可能是空串（宿主取不到值时）
 | 内联 `<style>` | ✓ `style-src 'unsafe-inline'` | 样式可以写在页面里 |
 | 自身脚本 | ✓ | 脚本必须是同源文件，不是 `eval` |
 
-R10.8 不要在首帧发网络请求：CSP 会直接拒绝，控制台报 `Refused to connect`。需要远程数据时，用宿主消息通道要，或让宿主在 URL 上带查询参数（`framed()` 只在 `http(s)` 下追加 `_o=<origin>`，它标识来源，不携带数据）。（`pluginpages.js:366`）
+R10.8 静态入口通过桥读取宿主数据。Web 页面服务可在其 CSP 许可范围内请求相对 API，例如看板向 `../api/usage` 获取用量。页面服务继续遵循沙箱、查询授权和路由边界。（`pluginpage.go:257-272`、`pageservice.go:42-71`）
 
-### 10.4 首帧与主题时序（唯一的真坑）
+### 10.4 首帧与主题时序
 
-主题是异步到达的，顺序固定：① 宿主同步注入 `:where()` 基线 → ② iframe 发 `hello` → ③ 宿主回包后 `paint()` 才写入 `--magpie-*`。①→③ 之间，颜色回退成浏览器默认的 `Canvas`/`CanvasText`，**深色主题的用户会先看到一帧白底**。（`pagebridge.js:105-114`、`pagebridge.js:207-215`）
+主题随 `hello` 握手异步到达。静态入口先载入桥的 `:where()` 基线，Web 页面服务先载入自己的样式。两种页面都可按系统偏好铺底，握手后由显式宿主主题接管。（`internal/gui/pagebridge.js:105-114`、`ui/host.js`）
 
-R10.9 每个插件页都要带这两行，把首帧压到「预判的最低亮度」：
+R10.9 在文档标注可用配色，并在共享样式为首帧提供背景和文字色：
 
 ```html
 <meta name="color-scheme" content="light dark">
 <style>
-  html { background: var(--magpie-bg, var(--flash-bg, #f4f4f6)); }
-  @media (prefers-color-scheme: dark) { :root { --flash-bg: #1a1a1e; } }
+  :root { --frame-bg: #f4f4f6; --frame-fg: #1c1c21; color-scheme: light only; }
+  :root[data-theme="dark"] { --frame-bg: #1a1a1e; --frame-fg: #ededf1; color-scheme: dark; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) { --frame-bg: #1a1a1e; --frame-fg: #ededf1; color-scheme: dark; }
+  }
+  html { background: var(--magpie-bg, var(--frame-bg)); color: var(--magpie-fg, var(--frame-fg)); }
 </style>
 ```
 
@@ -976,13 +981,13 @@ R11.6 官网站点的图片来源是应用真实截图（`site/public/img/*-{lig
 
 | 检查项 | 通过标准 | 规则 |
 | --- | --- | --- |
-| token 前缀 | 只用 `--magpie-*` | R10.3 |
+| token 映射 | 从 `--magpie-*` 读取宿主值，并为本地变量提供兜底 | R10.3 |
 | 强调块 | `accent` + `accent-fg` 成对 | R10.4 |
 | 缺失 6 值 | 自带 `card-2/pill/pill-hover/line-2/ctl-fg/sel` | R10.5 |
-| 首帧 | `meta color-scheme` + `--flash-bg` | R10.9 |
+| 首帧 | `meta color-scheme`、浅深色兜底、宿主主题优先 | R10.9 |
 | 主题切换 | 颜色全走变量；canvas/取色绘图监听变化重绘 | R10.10 |
 | 高度 | 不写 `100vh`；滚动自己管 | R10.12 / R10.13 |
-| 网络 | 首帧不发请求 | R10.8 |
+| 网络 | 静态入口走宿主桥，Web 服务页在代理和 CSP 许可范围内访问相对 API | R10.8 |
 
 ### 12.10 反例黑名单
 
@@ -1028,21 +1033,16 @@ R11.6 官网站点的图片来源是应用真实截图（`site/public/img/*-{lig
 
 ![供应商页 · 浅色](assets/style/providers-light.png)
 
-## 13 现状差距清单（本仓库）
+## 13 Usage Hub 的样式落点
 
-以 `magpie-usage-hub` 当前代码（`ui/`、`page/` 两个前端面）对照本指南，按「要不要改」排序。**证据行号基于 2026-11-28 的工作区**；只列能定位到具体文件的差距，推测项标注「待确认」。
+| 区域 | 实现 |
+| --- | --- |
+| 主题与首帧 | `page/shared.css` 定义浅深主题兜底。`ui/host.js` 写入全部 15 个宿主值，主题缺少某项时恢复该项的本地兜底。 |
+| 指标和空态 | 正式 KPI 与加载骨架共用 1px 缝线网格。趋势、模型和概览空态使用结论和操作提示。 |
+| 趋势与筛选 | `ui/dashboard/` 的柱图和面积折线共用 72px 绘图区，支持时段下钻。四个筛选共用一个可滚动的弹出列表。完整数值提示定位于卡片外层。 |
+| 明细和配置 | 明细卡内横向滚动，时间、分项和数值保持单行。中心设置、来源向导和诊断共用状态标记、分隔线与折叠箭头。 |
 
-| # | 现状 | 证据 | 目标 | 建议动作 | 优先级 |
-| --- | --- | --- | --- | --- | --- |
-| G1 | 仪表盘有 4 个原生 `<select>` | `ui/dashboard/index.html:28,51,52,66` | §12.10 黑名单 | 换成 `.segmented` 胶囊或自绘菜单；`page/shared.css:99-108` 已把 `<select>` 伪装成胶囊，但下拉面板仍是系统原生 | 中 |
-| G2 | KPI 缝线用 `border-inline-start` | `ui/dashboard/dashboard.css`（`.kpi + .kpi`） | R3.9 | 改成 `gap: 1px; background: var(--line)` 的缝线网格，顺带解决 <540px 折叠时的双线 | 中 |
-| G3 | 缺语义色与 3 个表面 token | `page/shared.css:1-39` 只映射 9 个；`ui/` 中 `--green`/`--red`/`--sel` 使用 0 次 | R2.6 / §10.2 | 补 `--green/--red/--accent-fg/--card-2/--sel` 五条映射（值取 §10.2 表），否则失败/成功态只能靠文字 | 高 |
-| G4 | `tabular-nums` 只覆盖 7 个选择器 | `ui/dashboard/dashboard.css`（`.kpi strong, .billing, .plot-frame, .trend-inspection, .x-axis, .usage-list, .source-cards`） | R6.11 | 补 `.exact-value`、列表数字列、`.kpi small` | 中 |
-| G5 | 字号档位偏小 | `ui/` 统计：11px×13、12px×11、11.5px×0 | R5.1 | 副文 11 → 11.5，卡片标题 12 → 12.5，与 Magpie 逐像素对齐 | 低 |
-| G6 | 无过渡、无动效降级 | `ui/` 内 `transition:` 0 处、`prefers-reduced-motion` 0 处 | R8.4 / R8.5 | 不是缺陷（更保守）；若加 hover/展开动效，用 `.15s var(--ease)` 并同时补 reduced-motion | 低 |
-| G7 | 无面板态卡片层次 | `ui/` 内 `box-shadow` 仅 1 处（`.config-switch` thumb） | R4.1 | 若要嵌进 Magpie 面板，补 `--card-edge` 等价物；纯浏览器版可不动 | 低 |
-| G8 | 深色兜底按「无 `data-theme` 即深色」 | `page/shared.css:43-58` `:root:not([data-theme])` 直接写深色值 | §1.2 / R2.1 | 改为 `@media (prefers-color-scheme: dark)` 判据 + 显式 `data-theme`，否则宿主注入浅色但不设属性时会误判 | 高 |
-| G9 | 空态与骨架已有骨架但无「两行」约束 | `page/shared.css:238-259`（`.loading-stats` 67px） | R4.9 / R4.10 | 空态文案按「结论 + 指引」两行写；骨架 67px 已对齐 `.loading-kpi`，保持 | 低 |
+[看板设计](06-配置与诊断页面设计.md#中心-web-用量看板) · [验收记录](08-开发阶段与验收计划.md)
 
 已经对齐、不要动的部分（改这些只会引入偏差）：
 

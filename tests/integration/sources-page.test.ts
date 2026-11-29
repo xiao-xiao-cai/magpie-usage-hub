@@ -23,11 +23,13 @@ class Control extends EventTarget {
   value = ''
   textContent = ''
   children: Control[] = []
+  attributes = new Map<string, string>()
   get valueAsNumber() { return this.value.trim() ? Number(this.value) : NaN }
   append(child: Control) { this.children.push(child) }
   prepend(child: Control) { this.children.unshift(child); child.parentElement = this }
   replaceChildren(...children: Control[]) { this.children = children }
-  setAttribute() {}
+  setAttribute(name: string, value: string) { this.attributes.set(name, value) }
+  removeAttribute(name: string) { this.attributes.delete(name) }
   focus() {}
 }
 
@@ -118,6 +120,7 @@ describe('source management page', () => {
     ui.input('source-digest', 'short')
     ui.click('save-source')
     expect(ui.control('source-notice').textContent).toContain('64 位')
+    expect(ui.control('source-notice').attributes.get('data-tone')).toBe('error')
     expect(ui.requests).toHaveLength(1)
 
     ui.input('source-digest', digest.toUpperCase())

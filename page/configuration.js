@@ -46,9 +46,11 @@
     }
   }
 
-  function message(text, alert = false) {
+  function message(text, alert = false, pending = false) {
     settingsMessage.textContent = text
     settingsMessage.toggleAttribute('data-alert', alert)
+    if (pending) settingsMessage.setAttribute('data-tone', 'pending')
+    else settingsMessage.removeAttribute('data-tone')
     if (alert) savedToast.textContent = ''
   }
 
@@ -118,10 +120,10 @@
     }))
 
     if (Object.hasOwn(failures, result)) message(failures[result], true)
-    if (result === 'loading') message('正在读取已保存设置…')
+    if (result === 'loading') message('正在读取已保存设置…', false, true)
     if (result === 'writing') {
       savedToast.textContent = ''
-      message('正在保存…')
+      message('正在保存…', false, true)
     }
     if (result === 'loaded') message(unsaved ? '设置已刷新。草稿已保留。' : '')
     if (result === 'rebased') message(unsaved ? '已读取最新设置。请核对保留的草稿。' : '已读取最新设置。')
@@ -159,7 +161,7 @@
       const delay = Math.ceil(nextWriteAt - performance.now())
       if (delay > 0) {
         form.setAttribute('aria-busy', 'true')
-        message('正在保存…')
+        message('正在保存…', false, true)
         await new Promise(resolve => setTimeout(resolve, delay))
         continue
       }

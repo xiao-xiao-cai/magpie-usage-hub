@@ -1,15 +1,15 @@
     <section class="config-group" aria-labelledby="runtime-heading">
       <header class="config-group-head"><h2 id="runtime-heading" class="config-group-title">插件宿主</h2><button id="refresh" class="quiet" type="button">刷新</button></header>
       <div class="panel config-card">
-        <p id="notice" class="config-card-body" role="status">正在读取后台状态…</p>
+        <p id="notice" class="config-card-body status-text" role="status" data-tone="pending">正在读取后台状态…</p>
         <div id="status" hidden>
           <dl class="config-rows">
-            <div class="config-row"><dt>运行状态</dt><dd id="phase"></dd></div>
-            <div class="config-row"><dt>远端接收</dt><dd id="receiver"></dd></div>
+            <div class="config-row"><dt>运行状态</dt><dd id="phase" class="status-text"></dd></div>
+            <div class="config-row"><dt>远端接收</dt><dd id="receiver" class="status-text"></dd></div>
             <div class="config-row" id="retry-row" hidden><dt>下次重试</dt><dd id="retry"></dd></div>
           </dl>
           <details class="diagnostic-details">
-            <summary>详细信息<span id="failure-label" class="failure-label" hidden>有运行异常</span></summary>
+            <summary class="disclosure">详细信息<span id="failure-label" class="failure-label status-text" data-tone="error" hidden>有运行异常</span></summary>
             <dl class="config-rows">
               <div class="config-row"><dt>宿主读取的修订</dt><dd id="loaded-revision" class="revision"></dd></div>
               <div class="config-row"><dt>后台采用的修订</dt><dd id="applied-revision" class="revision"></dd></div>
@@ -23,13 +23,13 @@
       <header class="config-group-head"><h2 id="collector-heading" class="config-group-title">中心本机采集</h2></header>
       <div class="panel config-card">
         <dl class="config-rows">
-          <div class="config-row"><dt>采集状态</dt><dd id="collector-phase"></dd></div>
+          <div class="config-row"><dt>采集状态</dt><dd id="collector-phase" class="status-text"></dd></div>
           <div class="config-row" id="last-sync-row"><dt>最近完成同步</dt><dd id="last-sync"></dd></div>
           <div class="config-row" id="last-page-row"><dt>最近确认用量页</dt><dd id="last-page"></dd></div>
           <div class="config-row" id="collector-retry-row" hidden><dt>下次采集重试</dt><dd id="collector-retry"></dd></div>
         </dl>
         <details id="collector-details" class="diagnostic-details" hidden>
-          <summary>详细信息<span id="collector-failure-label" class="failure-label" hidden>有采集异常</span></summary>
+          <summary class="disclosure">详细信息<span id="collector-failure-label" class="failure-label status-text" data-tone="error" hidden>有采集异常</span></summary>
           <p id="collector-failure" class="config-card-body failure" hidden></p>
         </details>
       </div>

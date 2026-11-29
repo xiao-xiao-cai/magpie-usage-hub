@@ -6,14 +6,19 @@ const viaNames = { through: '网关', direct: '原生本机会话', session: 'OT
 const callsNotes = { through: '本机按原生请求，OTLP 按网关尝试', conversation: '本机按原生会话请求，OTLP 按会话生成', all: '全部分项，同次业务调用可能重叠' }
 const scopeNames = { through: '网关', conversation: '会话', all: '全部分项' }
 const periods = ['today', '7d', '30d', 'custom']
+const chartStyles = ['bars', 'line']
 const metricLabels = { tokens: 'Token', calls: '次数', cost: '已计价费用' }
 const metrics = Object.keys(metricLabels)
 const svgNamespace = 'http://www.w3.org/2000/svg'
+const pickerOptions = byId('filter-options')
+const pickerItems = new Map()
+const exactTooltip = byId('exact-tooltip')
 const urlState = new URLSearchParams(usageHubOptions.dashboardSearch(location.search))
 const state = {
   view: urlState.get('view') || 'overview', period: urlState.get('period') || '7d',
   via: urlState.get('via') || 'through', metric: urlState.get('metric') || 'tokens',
-  bucket: urlState.get('bucket') || 'auto', sourceId: urlState.get('sourceId') || '', model: urlState.get('model'),
+  bucket: urlState.get('bucket') || 'auto', chart: urlState.get('chart') || 'bars',
+  sourceId: urlState.get('sourceId') || '', model: urlState.get('model'),
   from: urlState.get('from') || '', to: urlState.get('to') || '',
   detailFrom: urlState.get('detailFrom') || '', detailTo: urlState.get('detailTo') || '',
 }
@@ -26,6 +31,9 @@ let pageState
 let timeFormats
 let chartPoints = []
 let selectedPoint = 0
+let openPicker
+let activeOption = 0
+let tooltipAnchor
 const expandedModels = new Set()
 
 const timestamp = usageHubOptions.dashboardTimestamp
@@ -34,7 +42,10 @@ function validRange(from, to) { return timestamp(from) < timestamp(to) }
 if (state.period === 'custom' && !validRange(state.from, state.to)) state.period = '7d'
 byId('from').value = validRange(state.from, state.to) ? state.from : ''
 byId('to').value = validRange(state.from, state.to) ? state.to : ''
-byId('via').value = state.via
+setOptions('via', Object.entries(scopeNames), state.via)
+setOptions('bucket', [['auto', '自动'], ['hour', '按小时'], ['day', '按日']], state.bucket)
+setOptions('source', [['', '全部来源']], '')
+setOptions('model', [['', '全部模型']], '')
 
 function updateNavigation() {
   const params = new URLSearchParams({ view: state.view, period: state.period, via: state.via })
@@ -43,19 +54,20 @@ function updateNavigation() {
   if (state.model !== null) params.set('model', state.model)
   if (state.metric !== 'tokens') params.set('metric', state.metric)
   if (state.bucket !== 'auto') params.set('bucket', state.bucket)
+  if (state.chart === 'line') params.set('chart', state.chart)
   if (state.detailFrom) { params.set('detailFrom', state.detailFrom); params.set('detailTo', state.detailTo) }
   const search = usageHubOptions.dashboardSearch(`?${params}`)
   if (search !== location.search) history.replaceState(null, '', search)
   const settings = `../sources/?${new URLSearchParams({ back: search })}`
   byId('settings').href = settings
   byId('register').href = `${settings}#add`
-  for (const [group, options] of [['view', ['overview', 'details']], ['period', periods], ['metric', metrics]]) {
+  for (const [group, options] of [['view', ['overview', 'details']], ['period', periods], ['metric', metrics], ['chart', chartStyles]]) {
     for (const option of options) byId(`${group}-${option}`).setAttribute('aria-pressed', String(state[group] === option))
   }
   byId('overview').hidden = state.view !== 'overview'
   byId('rows-section').hidden = state.view !== 'details'
   byId('model-field').hidden = state.view !== 'details'
-  byId('bucket').value = state.bucket
+  if (openPicker && !openPicker.getClientRects().length) closePicker()
   byId('detail-range').hidden = !state.detailFrom || !timeFormats
   byId('back-overview').hidden = !state.detailFrom
   if (state.detailFrom && timeFormats) byId('detail-range').textContent = formatRange(state.detailFrom, state.detailTo)
@@ -144,6 +156,7 @@ function exactValue(node, exact, focusable = true) {
 }
 
 function showValue(node, text, exact) {
+  if (node === tooltipAnchor) hideExactTooltip()
   node.textContent = text
   if (exact) exactValue(node, exact)
   else {
@@ -218,13 +231,95 @@ async function query(path, params, signal) {
 }
 
 function setOptions(id, items, value) {
-  const select = byId(id)
-  select.replaceChildren(...items.map(([key, label]) => {
-    const option = element('option', label)
-    option.value = key
+  const button = byId(id)
+  const previous = pickerItems.get(id)
+  const changed = !previous || previous.length !== items.length || items.some(([key, label], index) => key !== previous[index][0] || label !== previous[index][1])
+  if (openPicker === button && (changed || button.value !== value)) closePicker(true)
+  if (changed) pickerItems.set(id, items)
+  button.value = value
+  byId(`${id}-value`).textContent = items.find(([key]) => key === value)?.[1] ?? items[0][1]
+}
+
+function placePopup(popup, anchor, scrollable) {
+  const anchorBox = anchor.getBoundingClientRect()
+  const viewport = document.documentElement
+  const above = anchorBox.top - 8
+  const below = viewport.clientHeight - anchorBox.bottom - 8
+  if (scrollable) popup.style.maxWidth = `${viewport.clientWidth - 16}px`
+  if (scrollable) popup.style.maxHeight = `${Math.max(0, Math.min(256, Math.max(above, below)))}px`
+  const { width, height } = popup.getBoundingClientRect()
+  const top = below < height && above > below ? anchorBox.top - height - 4 : anchorBox.bottom + 4
+  popup.style.left = `${Math.max(8, Math.min(anchorBox.left, viewport.clientWidth - width - 8))}px`
+  popup.style.top = `${Math.max(8, top)}px`
+}
+
+function closePicker(restoreFocus = false) {
+  if (!openPicker) return
+  const button = openPicker
+  openPicker = undefined
+  button.setAttribute('aria-expanded', 'false')
+  pickerOptions.hidden = true
+  if (restoreFocus && button.getClientRects().length) button.focus({ preventScroll: true })
+}
+
+function activateOption(index) {
+  const options = pickerOptions.children
+  options[activeOption]?.removeAttribute('data-active')
+  activeOption = Math.max(0, Math.min(options.length - 1, index))
+  const option = options[activeOption]
+  option.setAttribute('data-active', '')
+  pickerOptions.setAttribute('aria-activedescendant', option.id)
+  option.scrollIntoView({ block: 'nearest' })
+}
+
+function chooseOption(index) {
+  const button = openPicker
+  const items = pickerItems.get(button.id)
+  const [value] = items[index]
+  closePicker(true)
+  if (value === button.value) return
+  setOptions(button.id, items, value)
+  button.dispatchEvent(new Event('change'))
+}
+
+function showPicker(button) {
+  closePicker()
+  hideExactTooltip()
+  openPicker = button
+  const items = pickerItems.get(button.id)
+  pickerOptions.replaceChildren(...items.map(([key, label], index) => {
+    const option = element('div', label, 'picker-option')
+    option.id = `filter-option-${index}`
+    option.setAttribute('role', 'option')
+    option.setAttribute('aria-selected', String(key === button.value))
+    option.addEventListener('click', () => chooseOption(index))
     return option
   }))
-  select.value = value
+  pickerOptions.setAttribute('aria-labelledby', `${button.id}-label`)
+  button.setAttribute('aria-expanded', 'true')
+  pickerOptions.hidden = false
+  pickerOptions.style.minWidth = `${Math.min(160, document.documentElement.clientWidth - 16)}px`
+  placePopup(pickerOptions, button, true)
+  pickerOptions.focus({ preventScroll: true })
+  activateOption(items.findIndex(([key]) => key === button.value))
+}
+
+function hideExactTooltip() {
+  tooltipAnchor = undefined
+  exactTooltip.hidden = true
+}
+
+function showExactTooltip(event) {
+  const anchor = event.target.closest?.('[data-exact]')
+  if (!anchor || anchor === tooltipAnchor || openPicker) return
+  tooltipAnchor = anchor
+  exactTooltip.textContent = anchor.getAttribute('data-exact')
+  exactTooltip.hidden = false
+  placePopup(exactTooltip, anchor, false)
+}
+
+function leaveExactTooltip(event) {
+  if (tooltipAnchor?.contains(event.target) && !tooltipAnchor.contains(event.relatedTarget)) hideExactTooltip()
 }
 
 function selectSource(sourceId) {
@@ -333,7 +428,7 @@ function modelRow(item, denominator, index) {
     state.detailFrom = ''
     state.detailTo = ''
     state.model = item.model
-    byId('model').value = `model:${item.model}`
+    setOptions('model', pickerItems.get('model'), `model:${item.model}`)
     resetRows()
     selectView('details')
     byId('model').focus()
@@ -354,7 +449,7 @@ function modelRow(item, denominator, index) {
     field.append(element('dt', label), numericNode('dd', value, exact, label))
     details.append(field)
   }
-  const toggle = element('button', '细项', 'quiet list-action')
+  const toggle = element('button', '细项', 'quiet list-action disclosure')
   toggle.type = 'button'
   toggle.setAttribute('aria-label', `细项 ${link.textContent}`)
   toggle.setAttribute('aria-controls', details.id)
@@ -375,6 +470,7 @@ function modelRow(item, denominator, index) {
 }
 
 function metricValue(totals) { return state.metric === 'tokens' ? tokens(totals) : totals[state.metric] }
+function onlyUnpriced(totals) { return totals.unpriced > 0 && totals.unpriced === totals.calls }
 function metricText(totals, format = compactCount) {
   if (state.metric === 'cost') return cost(totals.cost, totals.unpriced)
   return `${format(metricValue(totals))} ${state.metric === 'tokens' ? 'Token' : '次'}`
@@ -386,13 +482,16 @@ function inspectPoint(index) {
   const point = chartPoints[selectedPoint]
   const totals = point.totals
   const time = formatRange(point.from, point.to)
-  const values = format => `${format(tokens(totals))} Token · 输入 ${format(totals.input)} · 输出 ${format(totals.output)} · ${format(totals.calls)} 次 · ${cost(totals.cost, totals.unpriced)} 已计价 · ${unpricedText(totals.unpriced)}`
+  const billed = cost(totals.cost, onlyUnpriced(totals))
+  const charge = billed === '—' ? '暂无已计价费用' : `${billed} 已计价`
+  const values = format => `${format(tokens(totals))} Token · 输入 ${format(totals.input)} · 输出 ${format(totals.output)} · ${format(totals.calls)} 次 · ${charge} · ${unpricedText(totals.unpriced)}`
   byId('point-time').textContent = time
   const pointText = values(compactCount)
   const exactPoint = values(number.format)
   showValue(byId('point-value'), pointText, pointText === exactPoint ? '' : exactPoint)
-  const horizontal = chartPoints.length === 1 ? 500 : selectedPoint * 1000 / (chartPoints.length - 1)
-  byId('point-guide').setAttribute('d', `M${horizontal} 4V120`)
+  const size = chartPoints.length
+  const fraction = state.chart === 'bars' ? (selectedPoint + .5) / size : size === 1 ? .5 : selectedPoint / (size - 1)
+  byId('point-guide').style.left = `${fraction * 100}%`
   byId('plot').setAttribute('aria-valuenow', String(selectedPoint + 1))
   byId('plot').setAttribute('aria-valuetext', `${time} · ${exactPoint}`)
 }
@@ -403,7 +502,7 @@ function openBucketDetails() {
   state.detailFrom = point.from
   state.detailTo = point.to
   state.model = null
-  byId('model').value = ''
+  setOptions('model', pickerItems.get('model'), '')
   resetRows()
   selectView('details')
   byId('rows-heading').focus()
@@ -414,17 +513,42 @@ function renderChart() {
   byId('chart').hidden = chartPoints.length === 0
   byId('trend-empty').hidden = chartPoints.length > 0
   if (!chartPoints.length) {
-    byId('trend-empty').textContent = usage.trendLimited ? '所选区间超过趋势上限，可缩短起止时间。' : '所选范围内暂无趋势数据。'
+    byId('trend-empty-title').textContent = usage.trendLimited ? '所选区间超过趋势上限' : '暂无趋势数据'
+    byId('trend-empty-hint').textContent = usage.trendLimited ? '可缩短起止时间，或查看当前区间的汇总和明细。' : '可切换时段或来源。'
     return
   }
   const values = chartPoints.map(point => metricValue(point.totals))
   const max = Math.max(...values)
-  const line = chartPath(values, 1000, 124, 4)
-  byId('trend-line').setAttribute('d', line)
-  byId('trend-area').setAttribute('d', values.length > 1 ? `${line}L1000 120H0Z` : '')
+  const bars = state.chart === 'bars'
+  const unpriced = chartPoints.some(point => onlyUnpriced(point.totals))
+    && chartPoints.every(point => !point.totals.calls || onlyUnpriced(point.totals))
+  const peak = state.metric === 'cost' ? cost(max, unpriced) : `${compactCount(max)} ${state.metric === 'tokens' ? 'Token' : '次'}`
+  byId('chart').setAttribute('data-chart', state.chart)
+  byId('chart-peak').textContent = peak === '—' ? '暂无已计价费用' : `峰值 ${peak}`
+  byId('trend-bars').hidden = !bars
+  byId('trend-svg').toggleAttribute('hidden', bars)
+  byId('y-axis').hidden = bars
+  if (bars) {
+    byId('trend-bars').replaceChildren(...chartPoints.map(({ totals }, index) => {
+      const bar = element('span', undefined, 'trend-bar')
+      const column = element('span', undefined, 'trend-column')
+      const input = state.metric === 'tokens' ? totals.input : 0
+      const base = element('i', undefined, 'trend-input')
+      const cap = element('i', undefined, 'trend-output')
+      base.style.height = `${100 * input / (max || 1)}%`
+      cap.style.height = `${100 * (values[index] - input) / (max || 1)}%`
+      column.append(cap, base)
+      bar.append(column)
+      return bar
+    }))
+  } else {
+    const line = chartPath(values, 1000, 124, 4)
+    byId('trend-line').setAttribute('d', line)
+    byId('trend-area').setAttribute('d', values.length > 1 ? `${line}L1000 120H0Z` : '')
+  }
   byId('plot').setAttribute('aria-valuemax', String(values.length))
   const ticks = max ? [max, max / 2, 0] : [0]
-  byId('y-axis').replaceChildren(...ticks.map(value => element('span', state.metric === 'cost' ? cost(value, 0, true) : compactCount(Math.round(value)))))
+  byId('y-axis').replaceChildren(...ticks.map(value => element('span', state.metric === 'cost' ? cost(value, max ? 0 : unpriced, true) : compactCount(Math.round(value)))))
   const indices = [...new Set([0, Math.floor((values.length - 1) / 2), values.length - 1])]
   const multiDay = timestamp(usage.range.to) - timestamp(usage.range.from) > 86_400_000
   byId('x-axis').replaceChildren(...indices.map(index => {
@@ -466,6 +590,7 @@ function renderBilling() {
 
 function render() {
   if (!matchesSummary()) return
+  hideExactTooltip()
   const sources = visibleSources()
   const published = sources.some(source => source.hasPublishedData)
   const totals = emptyTotals()
@@ -494,7 +619,8 @@ function render() {
   setOptions('source', [['', '全部来源'], ...usage.sources.map(source => [source.id, source.name])], state.sourceId)
   const models = renderLists(sources, totals)
   byId('usage-empty').hidden = models.length > 0
-  byId('usage-empty').textContent = published ? '此时段暂无用量' : '用量准备中'
+  byId('usage-empty-title').textContent = published ? '此时段暂无用量' : '用量准备中'
+  byId('usage-empty-hint').textContent = published ? '可切换统计时段或来源。' : '收到首批用量后，此处会显示统计结果。'
   const names = models.map(item => item.model)
   if (state.model !== null && !names.includes(state.model)) names.push(state.model)
   setOptions('model', [['', '全部模型'], ...names.map(name => [`model:${name}`, name || '未标注模型'])], state.model === null ? '' : `model:${state.model}`)
@@ -554,6 +680,7 @@ function resetRows() {
 
 function renderDetails() {
   if (!pageState?.loaded) return
+  hideExactTooltip()
   const today = timeFormats.date.format(new Date())
   byId('detail-rows').replaceChildren(...pageState.rows.map(item => detailRow(item, today)))
   byId('current-page').textContent = `第 ${number.format(pageState.index + 1)} 页`
@@ -568,6 +695,7 @@ async function loadRows(index) {
   if (pageState.tokens[index]) params.set('page', pageState.tokens[index])
   const controller = new AbortController()
   rowsRequest = controller
+  byId('rows-notice').setAttribute('data-tone', 'pending')
   byId('rows-notice').textContent = '正在读取明细…'
   byId('rows-retry').hidden = true
   byId('rows-reload').hidden = true
@@ -580,6 +708,7 @@ async function loadRows(index) {
     pageState.loaded = true
     renderDetails()
     byId('rows-table').hidden = !details.rows.length
+    byId('rows-notice').removeAttribute('data-tone')
     byId('rows-notice').textContent = details.rows.length ? '' : visibleSources().some(source => source.hasPublishedData) ? '此时段暂无用量' : '用量准备中'
     pageState.next = details.nextPage
     pageState.tokens[index + 1] = details.nextPage
@@ -595,6 +724,7 @@ async function loadRows(index) {
     pageState.retryIndex = index
     byId('rows-reload').hidden = !expired
     byId('rows-retry').hidden = expired
+    byId('rows-notice').setAttribute('data-tone', 'error')
     byId('rows-notice').textContent = expired ? '查询会话已失效。请重新加载页面。' : '明细暂时不可用，请重试。'
   } finally {
     if (controller === rowsRequest) { rowsRequest = undefined; rowsControls() }
@@ -627,6 +757,7 @@ async function refresh(startupRetries = 0, pinnedRange) {
   byId('loading').hidden = sameScope
   rowsControls()
   byId('results').setAttribute('aria-busy', 'true')
+  byId('notice').setAttribute('data-tone', 'pending')
   byId('notice').textContent = sameScope ? '正在刷新，当前显示上次成功读取的结果。' : '正在读取用量…'
   byId('retry').hidden = true
   byId('reload').hidden = true
@@ -652,12 +783,14 @@ async function refresh(startupRetries = 0, pinnedRange) {
     if (missingSource) { state.sourceId = ''; state.model = null }
     if (!pinnedRange || missingSource) resetRows()
     render()
+    byId('notice').removeAttribute('data-tone')
     byId('notice').textContent = missingSource ? '原筛选的来源已不可用，现显示全部来源。' : ''
   } catch (error) {
     if (controller !== activeRequest) return
     const expired = error.message === 'query_token_invalid'
     const retrying = error.message === 'unavailable' && startupRetries > 0 && !usage
     const message = expired ? '查询会话已失效。请重新加载页面。' : retrying ? '中心服务正在准备，将自动重试。' : '暂时无法读取用量，请重试。'
+    byId('notice').setAttribute('data-tone', retrying ? 'pending' : 'error')
     byId('notice').textContent = `${message}${sameScope ? ' 当前显示上次成功读取的结果。' : ''}`
     byId('retry').hidden = expired
     byId('reload').hidden = !expired
@@ -702,10 +835,42 @@ function applyCustomRange(event) {
 }
 
 byId('custom-range').addEventListener('submit', applyCustomRange)
-byId('apply-range').addEventListener('click', applyCustomRange)
 for (const field of ['from', 'to']) byId(field).addEventListener('keydown', event => {
-  if (event.key === 'Enter' && !event.isComposing) applyCustomRange(event)
+  if (event.key !== 'Enter' || event.isComposing) return
+  event.preventDefault()
+  byId('custom-range').requestSubmit()
 })
+for (const id of ['via', 'source', 'model', 'bucket']) {
+  const button = byId(id)
+  button.addEventListener('click', () => openPicker === button ? closePicker(true) : showPicker(button))
+  button.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+    event.preventDefault()
+    showPicker(button)
+  })
+}
+pickerOptions.addEventListener('keydown', event => {
+  if (!openPicker) return
+  if (event.key === 'Tab') { closePicker(true); return }
+  const moves = { ArrowDown: activeOption + 1, ArrowUp: activeOption - 1, Home: 0, End: pickerOptions.children.length - 1 }
+  if (Object.hasOwn(moves, event.key)) activateOption(moves[event.key])
+  else if (event.key === 'Enter' || event.key === ' ') chooseOption(activeOption)
+  else if (event.key === 'Escape') closePicker(true)
+  else return
+  event.preventDefault()
+  event.stopPropagation()
+})
+for (const type of ['pointerdown', 'focusin']) document.addEventListener(type, event => {
+  if (openPicker && !openPicker.contains(event.target) && !pickerOptions.contains(event.target)) closePicker()
+})
+for (const type of ['pointerover', 'focusin']) document.addEventListener(type, showExactTooltip)
+for (const type of ['pointerout', 'focusout']) document.addEventListener(type, leaveExactTooltip)
+function repositionPopups(event) {
+  if (openPicker && (event.type === 'resize' || !pickerOptions.contains(event.target))) placePopup(pickerOptions, openPicker, true)
+  if (tooltipAnchor) hideExactTooltip()
+}
+document.addEventListener('scroll', repositionPopups, true)
+window.addEventListener('resize', repositionPopups)
 byId('via').addEventListener('change', () => { state.via = byId('via').value; updateNavigation(); void refresh() })
 byId('source').addEventListener('change', () => selectSource(byId('source').value))
 byId('model').addEventListener('change', () => {
@@ -723,6 +888,12 @@ byId('bucket').addEventListener('change', () => {
   void refresh(0, matchesSummary() ? usage.range : undefined)
 })
 for (const metric of metrics) byId(`metric-${metric}`).addEventListener('click', () => { state.metric = metric; render() })
+for (const chart of chartStyles) byId(`chart-${chart}`).addEventListener('click', () => {
+  if (state.chart === chart) return
+  state.chart = chart
+  updateNavigation()
+  if (matchesSummary()) renderChart()
+})
 byId('bucket-details').addEventListener('click', openBucketDetails)
 byId('back-overview').addEventListener('click', () => {
   selectView('overview')
@@ -730,7 +901,9 @@ byId('back-overview').addEventListener('click', () => {
 })
 for (const type of ['pointermove', 'pointerdown']) byId('plot').addEventListener(type, event => {
   const bounds = byId('plot').getBoundingClientRect()
-  if (bounds.width) inspectPoint(Math.round((event.clientX - bounds.left) / bounds.width * (chartPoints.length - 1)))
+  if (!bounds.width) return
+  const fraction = (event.clientX - bounds.left) / bounds.width
+  inspectPoint(state.chart === 'bars' ? Math.floor(fraction * chartPoints.length) : Math.round(fraction * (chartPoints.length - 1)))
 })
 byId('plot').addEventListener('keydown', event => {
   if (event.key === 'Enter') { event.preventDefault(); openBucketDetails(); return }

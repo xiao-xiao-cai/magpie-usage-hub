@@ -8,11 +8,12 @@
 
 /* --------------------------------------------------------------------------
    A. Token 层
-   A.1 运行在 Magpie 宿主里：全部走 var(--magpie-*, 兜底值)，兜底值 = 应用原值。
-       这样在宿主内自动跟随主题，独立打开时也能看。
+   A.1 静态入口使用原生主题桥，Web 页面服务将同一组 15 个值写入 --magpie-*。
+       表面和控件缺少宿主值时使用插件的浅色或深色兜底。
    -------------------------------------------------------------------------- */
 
 :root {
+  color-scheme: light only;
   /* 表面：只有这四级（R2.3） */
   --bg: var(--magpie-bg, #f4f4f6);
   --card: var(--magpie-card, #ffffff);
@@ -54,6 +55,7 @@
 
 /* 深色：只重设颜色与表面，字体/代码/标记不动（R2.1） */
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: var(--magpie-bg, #1a1a1e);
   --card: var(--magpie-card, #232327);
   --card-2: #1f1f23;
@@ -75,15 +77,33 @@
   --amber: var(--magpie-amber, #f2b544);
 }
 
-/* 首帧：主题值异步到达，先按系统偏好铺底，避免深色用户看到白闪（R10.9）
-   注意这里不能写 var(--bg)：--bg 永远有值，--flash-bg 就永远轮不到 */
-html {
-  background: var(--magpie-bg, var(--flash-bg, #f4f4f6));
-  color-scheme: light dark;
-}
+/* 首帧按系统偏好铺底，握手后跟随显式宿主主题（R10.9）。
+   HTML 声明 <meta name="color-scheme" content="light dark">。 */
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) { --flash-bg: #1a1a1e; }
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --bg: var(--magpie-bg, #1a1a1e);
+    --card: var(--magpie-card, #232327);
+    --card-2: #1f1f23;
+    --pill: #2d2d33;
+    --pill-hover: #36363d;
+    --ctl-fg: #a1a1aa;
+    --line: var(--magpie-line, #333339);
+    --line-2: #2c2c32;
+    --fg: var(--magpie-fg, #ededf1);
+    --fg-2: var(--magpie-fg-2, #b9b9c1);
+    --muted: var(--magpie-muted, #9c9ca6);
+    --faint: var(--magpie-faint, #90909a);
+    --accent: var(--magpie-accent, #a5b4fc);
+    --accent-soft: var(--magpie-accent-soft, #2b2c47);
+    --accent-fg: var(--magpie-accent-fg, #14142a);
+    --sel: #33345a;
+    --green: var(--magpie-green, #6fd99b);
+    --red: var(--magpie-red, #f28b82);
+    --amber: var(--magpie-amber, #f2b544);
+  }
 }
+html { background: var(--bg); }
 
 /* --------------------------------------------------------------------------
    B. 基座与栅格

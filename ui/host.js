@@ -11,9 +11,10 @@
     if (typeof theme?.dark !== 'boolean') return
     const root = document.documentElement
     root.dataset.theme = theme.dark ? 'dark' : 'light'
-    for (const key of ['bg', 'card', 'fg', 'fg-2', 'muted', 'faint', 'line', 'accent', 'accent-soft', 'accent-fg', 'font', 'code', 'green']) {
+    for (const key of ['bg', 'card', 'fg', 'fg-2', 'muted', 'faint', 'line', 'accent', 'accent-soft', 'accent-fg', 'green', 'red', 'amber', 'font', 'code']) {
       const value = theme.tokens?.[key]
-      if (typeof value === 'string' && value) root.style.setProperty(`--magpie-${key}`, value)
+      if (typeof value === 'string' && value.trim()) root.style.setProperty(`--magpie-${key}`, value)
+      else root.style.removeProperty(`--magpie-${key}`)
     }
     if (typeof theme.lang === 'string') updateUsageDisplay({ lang: theme.lang })
   }

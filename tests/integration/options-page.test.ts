@@ -66,7 +66,7 @@ async function settingsPage() {
   let beforeRead: (() => Promise<unknown>) | undefined
   const navigations: string[] = []
   const service = 'https://usage.example.com/plugins/fixture/_magpie/service/'
-  const back = new URLSearchParams({ back: '?view=details&period=30d&sourceId=local&model=&token=fixture' })
+  const back = new URLSearchParams({ back: '?view=details&period=30d&sourceId=local&model=&chart=line&token=fixture' })
   const timers = new Map<number, () => void>()
   let nextTimer = 0
   let clock = 0
@@ -245,7 +245,7 @@ describe('plugin Options page', () => {
     for (const [id, tab] of [['return-dashboard', 'dashboard'], ['sources-link', 'sources'], ['diagnostic-link', 'status']]) {
       const url = new URL(control(id).href)
       expect(url.searchParams.get('to')).toBe(tab)
-      expect(url.searchParams.get('back')).toBe('?view=details&period=30d&sourceId=local&model=')
+      expect(url.searchParams.get('back')).toBe('?view=details&period=30d&chart=line&sourceId=local&model=')
     }
     ui.update({ requestTimeoutSec: 60, configRevision: page.createId() })
     ui.edit('centerGatewayUrl', 'http://127.0.0.1:3456/')
