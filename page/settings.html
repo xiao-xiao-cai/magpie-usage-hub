@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>中心设置 · Magpie Usage Hub</title>
+  <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="shared.css">
   <link rel="stylesheet" href="configuration.css">
   <script defer src="_magpie/bridge.js"></script>
@@ -21,7 +22,7 @@
     <section class="settings-content" aria-label="中心设置">
       <p id="migration-guide" class="feedback" hidden>请核对设置后开启中心本机采集与用量看板。</p>
       <header class="config-group-head settings-head">
-        <h2 id="collection-heading" class="config-group-title">本机采集</h2>
+        <h2 id="collection-heading" class="group-label">本机采集</h2>
         <div class="settings-meta">
           <p id="settings-revision" class="revision" hidden>保存修订 <code id="revision-value"></code></p>
         </div>
@@ -57,14 +58,14 @@
             </div>
           </section>
           <section class="config-group" aria-labelledby="remote-heading">
-            <header class="config-group-head"><h2 id="remote-heading" class="config-group-title">远端来源</h2></header>
+            <header class="config-group-head"><h2 id="remote-heading" class="group-label">远端来源</h2></header>
             <div class="panel config-card form-field config-row">
               <div><label for="sourceAllowedCidrs">允许采集的私网范围</label><small id="source-range-hint">填写远端来源所在的 CIDR 网段或单台设备范围，用逗号或空格分隔。留空时仅采集中心本机。</small></div>
               <input id="sourceAllowedCidrs" type="text" maxlength="2048" placeholder="10.0.0.5/32, fd00::5/128" autocomplete="off" spellcheck="false" aria-describedby="source-range-hint">
             </div>
           </section>
           <section class="config-group" aria-labelledby="display-heading">
-            <header class="config-group-head"><h2 id="display-heading" class="config-group-title">看板显示</h2></header>
+            <header class="config-group-head"><h2 id="display-heading" class="group-label">看板显示</h2></header>
             <div class="panel config-card form-field config-row">
               <label for="timeZone">看板时区</label>
               <input id="timeZone" class="config-input-short" type="text" placeholder="Asia/Shanghai" autocomplete="off" spellcheck="false">

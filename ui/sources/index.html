@@ -1,6 +1,6 @@
     <section id="sources-section" class="config-group" aria-labelledby="sources-heading">
       <header class="config-group-head">
-        <h2 id="sources-heading" class="config-group-title">用量来源</h2>
+        <h2 id="sources-heading" class="group-label">用量来源</h2>
         <div class="config-actions"><button id="refresh-sources" class="quiet" type="button">刷新</button><button id="add-source" class="primary" type="button">添加设备</button></div>
       </header>
       <div id="sources-card" class="panel list-panel config-card">
@@ -16,7 +16,7 @@
     <section id="editor" aria-labelledby="source-title" hidden>
       <div id="editor-availability"></div>
       <header class="config-group-head">
-        <h2 id="source-title" class="config-group-title" tabindex="-1">添加设备</h2>
+        <h2 id="source-title" class="group-label" tabindex="-1">添加设备</h2>
         <div class="config-actions">
           <button id="reset-source" class="quiet" type="button">返回来源列表</button>
           <button id="refresh-editor" class="quiet" type="button">刷新</button>
@@ -38,7 +38,7 @@
         </div>
       </section>
       <section id="source-connection-group" class="config-group" aria-labelledby="source-form-title" hidden>
-        <header id="source-form-heading" class="config-group-head" hidden><h3 id="source-form-title" class="config-group-title">连接设置</h3></header>
+        <header id="source-form-heading" class="config-group-head" hidden><h3 id="source-form-title" class="group-label">连接设置</h3></header>
         <form id="source-form" class="panel config-card" novalidate>
           <fieldset id="source-fields" disabled aria-labelledby="source-form-title">
             <div class="form-field config-row">
@@ -75,7 +75,7 @@
         </div>
       </div>
       <section id="source-guide" class="config-group" aria-labelledby="source-guide-title" hidden>
-        <header class="config-group-head"><h3 id="source-guide-title" class="config-group-title">配置来源设备</h3></header>
+        <header class="config-group-head"><h3 id="source-guide-title" class="group-label">配置来源设备</h3></header>
         <div class="source-guide-body">
           <ol>
             <li>在来源 Magpie 的「设置 → 网络与共享」开启「局域网共享」，在「允许的地址」和来源防火墙中放行中心的实际出站 IP。使用 Docker 的中心应核对容器从来源侧可见的 IP。</li>

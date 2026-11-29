@@ -6,10 +6,12 @@
   <meta name="color-scheme" content="light dark">
   <meta name="usage-query-token" content="__USAGE_QUERY_TOKEN__">
   <title>用量看板 · Magpie Usage Hub</title>
+  <link rel="stylesheet" href="../theme.css">
   <link rel="stylesheet" href="../shared.css">
   <link rel="stylesheet" href="dashboard.css">
   <script defer src="../options.js"></script>
   <script defer src="../host.js"></script>
+  <script defer src="format.js"></script>
   <script defer src="dashboard.js"></script>
 </head>
 <body>
@@ -86,18 +88,18 @@
           </div>
         </section>
         <section class="list-section" aria-labelledby="sources-heading">
-          <div class="toolbar list-heading"><h2 id="sources-heading" class="config-group-title">来源分布</h2><small id="source-metric" class="muted"></small></div>
+          <div class="toolbar list-heading"><h2 id="sources-heading" class="group-label">来源分布</h2><small id="source-metric" class="muted"></small></div>
           <ul id="summary-rows" class="source-cards" role="list" aria-labelledby="sources-heading"></ul>
         </section>
         <section class="panel model-card" aria-labelledby="models-heading">
-          <h2 id="models-heading">模型</h2>
+          <h2 id="models-heading" class="section-heading">模型</h2>
           <div id="models-empty" class="empty-state" hidden><strong>暂无模型用量</strong><p>可扩大统计时段或切换来源。</p></div>
           <ul id="model-rows" class="model-rows" role="list" aria-labelledby="models-heading"></ul>
           <button id="models-more" class="quiet" type="button" aria-controls="model-rows" aria-expanded="false" hidden>还有更多模型</button>
         </section>
         <section class="panel heatmap-card" aria-labelledby="heatmap-heading">
           <div class="toolbar heatmap-heading">
-            <h2 id="heatmap-heading">按时段</h2>
+            <h2 id="heatmap-heading" class="section-heading">按时段</h2>
             <span id="heatmap-zone" class="muted"></span>
             <div class="segmented" role="group" aria-label="热力图指标">
               <button id="heatmap-tokens" type="button" aria-pressed="true">Token</button>

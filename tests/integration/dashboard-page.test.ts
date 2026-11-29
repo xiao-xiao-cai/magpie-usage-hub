@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 
+const format = readFileSync(new URL('../../ui/dashboard/format.js', import.meta.url), 'utf8')
 const dashboard = readFileSync(new URL('../../ui/dashboard/dashboard.js', import.meta.url), 'utf8')
 const host = readFileSync(new URL('../../ui/host.js', import.meta.url), 'utf8')
 const diagnostics = readFileSync(new URL('../../ui/status.js', import.meta.url), 'utf8')
@@ -83,7 +84,7 @@ function dashboardHarness(search = '', embedded = false) {
   class Clock extends Date {
     constructor(value?: string | number) { super(value ?? currentTime) }
   }
-  runInNewContext(`${options}\n;${host}\n;${dashboard}`, { window, document, AbortController, AbortSignal, URL, URLSearchParams, Event, Date: Clock, Intl, location,
+  runInNewContext(`${options}\n;${host}\n;${format}\n;${dashboard}`, { window, document, AbortController, AbortSignal, URL, URLSearchParams, Event, Date: Clock, Intl, location,
     history: { replaceState(_state: unknown, _title: string, search: string) { location.search = search } },
     setTimeout(fn: () => void) { timers.set(++nextTimer, fn); return nextTimer }, clearTimeout(id: number) { timers.delete(id) },
     fetch(path: string, init: RequestInit) {

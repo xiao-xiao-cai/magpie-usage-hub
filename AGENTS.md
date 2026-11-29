@@ -41,13 +41,14 @@ Magpie Usage Hub 在中心 Magpie 的 Web 看板按来源、时段和模型查�
 
 ## 项目 Skills
 
-审查已有代码只选对应端的代码规范。实现功能或修复行为时，再选该端的开发规范。只有修改跨到另一端的接口或消费逻辑时，才加入另一端的规范。决定验证范围时统一查分级测试。
+审查代码实现时选对应端的代码规范。任务涉及界面外观时，按前端风格设计 Skill 选读相关专题。例如调整按钮的键盘焦点时，用设计规范确定轮廓颜色、宽度与偏移，用前端代码规范检查 `:focus-visible` 的实现。修改页面读写或后台行为时，再选对应端的开发规范。只有修改跨到另一端的接口或消费逻辑时，才加入另一端的规范。决定验证范围时统一查分级测试。
 
 例如修改查询超时时，页面保存与读回归前端开发，配置解析与 HTTP 超时归后端开发。要判断保存后何时重载 Bun，查插件接入规范。修改配置保存时，由分级测试选择能观察修订冲突和写入失败的最小环境。
 
 | 任务 | Skill |
 | --- | --- |
-| 编写或审查插件页 HTML、CSS、JavaScript，调整按钮样式或焦点 | [magpie-frontend-code-style](.agents/skills/magpie-frontend-code-style/SKILL.md) |
+| 设计 Magpie 界面、对齐原生样式或对照截图验收；查卡片间距、字号、金额与 token 显示、插件首帧主题 | [magpie-frontend-design](.agents/skills/magpie-frontend-design/SKILL.md) |
+| 编写或审查插件页 HTML、CSS、JavaScript，检查控件语义、焦点和事件实现 | [magpie-frontend-code-style](.agents/skills/magpie-frontend-code-style/SKILL.md) |
 | 编写或审查 Bun 后端 TypeScript、字段映射和错误处理 | [magpie-backend-code-style](.agents/skills/magpie-backend-code-style/SKILL.md) |
 | 开发配置页、诊断页，调整页面的数据读取、保存或恢复流程 | [magpie-frontend-development](.agents/skills/magpie-frontend-development/SKILL.md) |
 | 修改后台行为，追踪调用方、状态、重试或任务生命周期 | [magpie-backend-development](.agents/skills/magpie-backend-development/SKILL.md) |
@@ -63,5 +64,5 @@ Magpie Usage Hub 在中心 Magpie 的 Web 看板按来源、时段和模型查�
 - 开发配置页或接入实际部署。[配置与诊断页面设计](docs/06-配置与诊断页面设计.md) · [部署接入与运行维护](docs/07-部署接入与运行维护.md)
 - 查开发顺序、不同运行形态的已有证据和待验项。[开发阶段与验收计划](docs/08-开发阶段与验收计划.md)
 - 查插件入口、Windows 隔离环境、本地调试和分发。[Magpie 插件开发指南](docs/Magpie插件开发指南.md)
-- 做界面、卡片、字号、数字格式或符号前先读风格规范。[Magpie 前端风格设计指南](docs/magpie前端风格设计指南.md)（含 Usage Hub 样式落点，附 [CSS 速查](docs/magpie前端风格设计指南-附CSS速查.css)）
+- 按任务从[前端风格设计 Skill](.agents/skills/magpie-frontend-design/SKILL.md)选读规则与图例。核对原生样式出处、Usage Hub 样式落点或完整 CSS 示例时，查[前端风格设计指南](docs/magpie前端风格设计指南.md)及其 [CSS 速查](docs/magpie前端风格设计指南-附CSS速查.css)。
 - 查首次公开前的许可、历史和发布范围。[GitHub 首次开源准备](docs/GitHub开源准备.md)

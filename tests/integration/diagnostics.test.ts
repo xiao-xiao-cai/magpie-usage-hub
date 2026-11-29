@@ -69,9 +69,9 @@ test('the center dashboard serves relative assets and read-only usage on loopbac
     expect(csp).toContain("default-src 'none'")
     expect(csp).toContain("connect-src 'self'")
     const html = await page.text()
-    expect(html).toContain('href="dashboard.css"')
-    expect(html).toContain('src="dashboard.js"')
-    for (const [asset, mime] of [['dashboard.css', 'text/css'], ['dashboard.js', 'text/javascript']]) {
+    expect(html).toMatch(/href="\.\.\/theme\.css"[\s\S]+href="\.\.\/shared\.css"[\s\S]+href="dashboard\.css"/)
+    expect(html).toMatch(/src="format\.js"[\s\S]+src="dashboard\.js"/)
+    for (const [asset, mime] of [['../theme.css', 'text/css'], ['../shared.css', 'text/css'], ['dashboard.css', 'text/css'], ['format.js', 'text/javascript'], ['dashboard.js', 'text/javascript']]) {
       const response = await read(new URL(asset, dashboard))
       expect(response.status).toBe(200)
       expect(response.headers.get('content-type')).toContain(mime)
@@ -181,6 +181,10 @@ test('configuration legacy routes serve one composed document and all shared ass
       expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'self'")
     }
     expect(bodies.every(body => body.includes('id="configuration-workspace"'))).toBe(true)
+    for (const body of bodies) {
+      expect(body).toMatch(/<form id="settings-form"[\s\S]+id="timeZone"[\s\S]+<\/form>/)
+      expect(body).toMatch(/href="[^"]*theme\.css"[\s\S]+href="[^"]*shared\.css"/)
+    }
     expect(bodies.every(body => body.includes('data-config-view="sources"') && body.includes('data-config-view="settings"')
       && body.includes('data-config-view="status"'))).toBe(true)
     expect(bodies[0]).toContain('data-view="sources"')

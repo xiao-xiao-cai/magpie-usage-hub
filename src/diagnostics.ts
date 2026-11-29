@@ -65,6 +65,7 @@ export type Diagnostics = ReturnType<typeof createDiagnostics>
 const assets = new Map([
   ['/entry.js', ['entry.js', 'text/javascript; charset=utf-8']],
   ['/options.js', ['../page/options.js', 'text/javascript; charset=utf-8']],
+  ['/theme.css', ['../page/theme.css', 'text/css; charset=utf-8']],
   ['/shared.css', ['../page/shared.css', 'text/css; charset=utf-8']],
   ['/host.js', ['host.js', 'text/javascript; charset=utf-8']],
   ['/configuration-navigation.js', ['configuration-navigation.js', 'text/javascript; charset=utf-8']],
@@ -77,6 +78,7 @@ const assets = new Map([
   ['/sources/sources.css', ['sources/sources.css', 'text/css; charset=utf-8']],
 ])
 const dashboardAssets = new Map([
+  ['/dashboard/format.js', ['dashboard/format.js', 'text/javascript; charset=utf-8']],
   ['/dashboard/dashboard.js', ['dashboard/dashboard.js', 'text/javascript; charset=utf-8']],
   ['/dashboard/dashboard.css', ['dashboard/dashboard.css', 'text/css; charset=utf-8']],
 ])
