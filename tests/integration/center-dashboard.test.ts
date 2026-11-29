@@ -1,13 +1,11 @@
 import { expect, test } from 'bun:test'
 import { createDashboard } from '../../src/center/dashboard.ts'
 import { openCenterLedger, type CenterLedger } from '../../src/center/ledger.ts'
-import type { OtlpRow } from '../../src/center/otlp.ts'
 import { createCalendar, readTimeZone } from '../../src/center/time.ts'
 import type { UsageRow } from '../../src/sync/protocol.ts'
 
 const window = { from: '2026-11-01T04:00:00Z', to: '2026-11-02T05:00:00Z' }
 const windowInside = '2026-11-01T01:05:00-04:00'
-const reportDigest = 'a'.repeat(64)
 
 function row(seq: number, t: string, values: Partial<UsageRow> = {}): UsageRow {
   return { rowKey: seq.toString(16).padStart(64, 'f'), seq, t, via: 'through', model: 'sample', handedOn: false,
@@ -22,20 +20,19 @@ function commit(ledger: CenterLedger, id: string, upserts: UsageRow[], hasMore =
 
 function register(ledger: CenterLedger) {
   const { sources } = ledger.editSource({ action: 'create', revision: ledger.managementSnapshot().revision,
-    name: 'Windows 模拟来源', digest: reportDigest, enabled: true })
+    name: 'Windows 模拟来源', connection: { endpoint: 'http://10.99.0.7:3425/', key: 'fixture-key' }, enabled: true })
   return sources.find(source => !source.isLocal)!.id
 }
 
-function otlpRow(seq: number, via: OtlpRow['via'], values: Partial<UsageRow> = {}): OtlpRow {
-  const { seq: _sequence, ...fields } = row(seq, windowInside, values)
-  return { ...fields, via }
+function remoteRow(seq: number, via: UsageRow['via'], values: Partial<UsageRow> = {}): UsageRow {
+  return row(seq, windowInside, { via, ...values })
 }
 
 function request(dashboard: ReturnType<typeof createDashboard>, path: string, params: Record<string, string>) {
   return dashboard(new URL(`http://127.0.0.1/api/${path}?${new URLSearchParams(params)}`), new AbortController().signal)
 }
 
-test('queries local accounting and received OTLP span usage by transport and provenance', async () => {
+test('queries native local and remote usage by device and provenance', async () => {
   const ledger = openCenterLedger(':memory:')
   try {
     const windows = register(ledger)
@@ -48,8 +45,9 @@ test('queries local accounting and received OTLP span usage by transport and pro
     ])
     const dashboard = createDashboard(ledger, 'America/New_York')
     const before = await (await request(dashboard, 'usage', { ...window, sourceId: windows })).json()
-    expect(before.sources[0]).toMatchObject({ transport: 'otlp', phase: 'waiting', freshness: 'waiting', hasPublishedData: false })
-    ledger.commitOtlp(reportDigest, [otlpRow(1, 'through', { input: 42 }), otlpRow(2, 'session', { model: 'session', input: 5 })])
+    expect(before.sources[0]).toMatchObject({ transport: 'native', phase: 'backfill', freshness: 'new', hasPublishedData: false })
+    expect(before.sources[0].heatmap).toEqual([])
+    commit(ledger, windows, [remoteRow(1, 'through', { input: 42 }), remoteRow(2, 'direct', { model: 'session', input: 5 })])
     ledger.db.run('UPDATE sources SET last_seen_at = ? WHERE id = ?', ['2026-01-01T00:00:00Z', windows])
     const response = await request(dashboard, 'usage', { ...window, bucket: 'hour' })
     expect(response.status).toBe(200)
@@ -62,34 +60,59 @@ test('queries local accounting and received OTLP span usage by transport and pro
     expect(local.buckets).toHaveLength(25)
     expect(local.buckets[1]).toMatchObject({ from: '2026-11-01T01:00:00.000-04:00', to: '2026-11-01T01:00:00.000-05:00', totals: { calls: 0, input: 10 } })
     expect(local.buckets[2]).toMatchObject({ from: '2026-11-01T01:00:00.000-05:00', to: '2026-11-01T02:00:00.000-05:00', totals: { calls: 2, input: 10 } })
+    expect(local.heatmap).toEqual([{ slot: 144, tokens: 12, calls: 1 }, { slot: 145, tokens: 24, calls: 2 }])
     expect(local.models).toMatchObject([{ model: 'other', totals: { calls: 2 } }, { model: 'sample', totals: { calls: 1 } }])
     expect(local.coverage).toEqual({ from: result.range.from, to: result.range.to })
-    expect(remote).toMatchObject({ id: windows, transport: 'otlp', phase: 'receiving', freshness: 'receiving',
-      totals: { calls: 2, input: 47 }, lastSyncedAt: null })
+    expect(remote).toMatchObject({ id: windows, transport: 'native', phase: 'sync', freshness: 'offline',
+      totals: { calls: 2, input: 47 }, lastSyncedAt: expect.any(String) })
+    expect(remote.heatmap).toEqual([{ slot: 145, tokens: 51, calls: 2 }])
     expect(remote).not.toHaveProperty('activeGeneration')
-    expect(remote).not.toHaveProperty('credentials')
+    expect(remote).not.toHaveProperty('endpoint')
+    expect(remote).not.toHaveProperty('keyConfigured')
     ledger.db.run('UPDATE sources SET last_page_at = ? WHERE id = ?', ['2026-01-01T00:00:00Z', 'local'])
     const stalled = await (await request(dashboard, 'usage', { ...window, sourceId: 'local' })).json()
     expect(stalled.sources[0]).toMatchObject({ freshness: 'stalled', totals: { calls: 3, input: 30 } })
     const filtered = await (await request(dashboard, 'usage', { ...window, sourceId: 'local', via: 'direct', model: 'other' })).json()
     expect(filtered.sources).toHaveLength(1)
     expect(filtered.sources[0]).toMatchObject({ id: 'local', totals: { calls: 2, input: 10, unpriced: 1 } })
-    const session = await (await request(dashboard, 'usage/rows', { ...window, via: 'session' })).json()
-    expect(session.rows).toMatchObject([{ sourceId: windows, model: 'session', via: 'session', input: 5 }])
+    expect(filtered.sources[0].heatmap).toEqual([{ slot: 145, tokens: 12, calls: 2 }])
+    const session = await (await request(dashboard, 'usage/rows', { ...window, sourceId: windows, via: 'conversation' })).json()
+    expect(session.rows).toMatchObject([{ sourceId: windows, model: 'session', via: 'direct', input: 5 }])
   } finally {
     ledger.db.close()
   }
 })
 
-test('conversation combines local direct and remote session observations in every selection', async () => {
+test('folds matching local weekday-hours across weeks and keeps the heatmap available without a trend grain', async () => {
+  const ledger = openCenterLedger(':memory:')
+  try {
+    commit(ledger, 'local', [
+      row(1, '2026-11-01T18:14:59.999Z'),
+      row(2, '2026-11-01T18:15:00.000Z'),
+      row(3, '2026-11-08T18:15:00.000Z', { input: 30, handedOn: true }),
+      row(4, '2026-11-08T18:15:00.001Z'),
+    ])
+    const dashboard = createDashboard(ledger, 'Asia/Kathmandu')
+    const range = { from: '2025-10-01T00:00:00Z', to: '2026-11-08T18:15:00.001Z', via: 'through' }
+    const rejectedTrend = await request(dashboard, 'usage', { ...range, bucket: 'day' })
+    expect(rejectedTrend.status).toBe(400)
+    const summary = await (await request(dashboard, 'usage', range)).json()
+    expect(summary.sources[0].buckets).toEqual([])
+    expect(summary.sources[0].heatmap).toEqual([{ slot: 0, tokens: 44, calls: 1 }, { slot: 167, tokens: 12, calls: 1 }])
+  } finally {
+    ledger.db.close()
+  }
+})
+
+test('conversation combines local and remote native sessions in every selection', async () => {
   const ledger = openCenterLedger(':memory:')
   try {
     const windows = register(ledger)
     commit(ledger, 'local', [row(1, windowInside, { model: 'gateway' }),
       row(2, windowInside, { via: 'direct', input: 100, output: 30, cacheRead: 40, cacheWrite: 10, reasoning: 8, cost: 0.25 }),
       row(3, windowInside, { via: 'direct', cost: 0 }), row(4, windowInside, { via: 'direct', cost: null })])
-    ledger.commitOtlp(reportDigest, [otlpRow(1, 'through', { model: 'gateway' }),
-      otlpRow(2, 'session'), otlpRow(3, 'session', { model: 'comparison' })])
+    commit(ledger, windows, [remoteRow(1, 'through', { model: 'gateway' }),
+      remoteRow(2, 'direct'), remoteRow(3, 'direct', { model: 'comparison' })])
     const dashboard = createDashboard(ledger, 'America/New_York')
     const selection = { ...window, via: 'conversation' }
     const summary = await (await request(dashboard, 'usage', { ...selection, bucket: 'hour' })).json()
@@ -104,7 +127,7 @@ test('conversation combines local direct and remote session observations in ever
     expect(scoped.sources[1]).toMatchObject({ id: windows, totals: sample, models: [{ model: 'sample', totals: sample }] })
     expect(scoped.sources[1].buckets[1].totals).toMatchObject(sample)
     const sourceRows = await (await request(dashboard, 'usage/rows', { ...selection, sourceId: windows, model: 'sample' })).json()
-    expect(sourceRows.rows).toMatchObject([{ via: 'session', model: 'sample', input: 10, cost: 0.125 }])
+    expect(sourceRows.rows).toMatchObject([{ via: 'direct', model: 'sample', input: 10, cost: 0.125 }])
     const readPage = async (extra: Record<string, string> = {}) =>
       (await request(dashboard, 'usage/rows', { ...selection, limit: '2', ...extra })).json()
     const first = await readPage()
@@ -115,7 +138,7 @@ test('conversation combines local direct and remote session observations in ever
     const third = await readPage({ page: second.nextPage })
     expect(third.nextPage).toBe(null)
     const records = [...first.rows, ...second.rows, ...third.rows]
-    expect(records.map(record => record.via)).toEqual(['direct', 'direct', 'direct', 'session', 'session'])
+    expect(records.map(record => record.via)).toEqual(['direct', 'direct', 'direct', 'direct', 'direct'])
     expect(records.slice(0, 3)).toMatchObject([{ cost: null }, { cost: 0 },
       { input: 100, output: 30, cacheRead: 40, cacheWrite: 10, reasoning: 8, cost: 0.25 }])
   } finally {
@@ -123,26 +146,26 @@ test('conversation combines local direct and remote session observations in ever
   }
 })
 
-test('includes cache-only OTLP fees and missing prices in each aggregate', async () => {
+test('includes explicitly priced records and applies the native missing-price rule', async () => {
   const ledger = openCenterLedger(':memory:')
   try {
     const windows = register(ledger)
     commit(ledger, 'local', [row(1, windowInside, { input: 0, output: 0, reasoning: 0 })])
-    ledger.commitOtlp(reportDigest, [
-      otlpRow(1, 'through', { input: 0, output: 0, cacheWrite: 0, reasoning: 0 }),
-      otlpRow(2, 'session', { input: 0, output: 0, cacheRead: 0, reasoning: 0, cost: null }),
+    commit(ledger, windows, [
+      remoteRow(1, 'through', { input: 0, output: 0, cacheWrite: 0, reasoning: 0 }),
+      remoteRow(2, 'direct', { input: 0, output: 0, cacheRead: 0, reasoning: 0, cost: null }),
     ])
     const dashboard = createDashboard(ledger, 'UTC')
     const response = await request(dashboard, 'usage', { ...window, bucket: 'hour' })
     expect(response.status).toBe(200)
     const { sources } = await response.json()
-    const expected = { cost: 0.125, unpriced: 1, cacheRead: 3, cacheWrite: 4 }
+    const expected = { cost: 0.125, unpriced: 0, cacheRead: 3, cacheWrite: 4 }
     const remote = sources.find((source: { id: string }) => source.id === windows)
     expect(remote.totals).toMatchObject(expected)
     expect(remote.models).toMatchObject([{ model: 'sample', totals: expected }])
     expect(remote.buckets[1].totals).toMatchObject(expected)
     expect(remote.buckets[0].totals).toMatchObject({ cost: 0, unpriced: 0 })
-    expect(sources.find((source: { id: string }) => source.id === 'local').totals).toMatchObject({ cost: 0, unpriced: 0 })
+    expect(sources.find((source: { id: string }) => source.id === 'local').totals).toMatchObject({ cost: 0.125, unpriced: 0 })
   } finally {
     ledger.db.close()
   }
@@ -151,9 +174,9 @@ test('includes cache-only OTLP fees and missing prices in each aggregate', async
 test('pages ties across sources in order with a private cursor scoped to the selection', async () => {
   const ledger = openCenterLedger(':memory:')
   try {
-    register(ledger)
+    const windows = register(ledger)
     commit(ledger, 'local', [row(1, windowInside), row(2, windowInside, { model: 'second' })])
-    ledger.commitOtlp(reportDigest, [otlpRow(1, 'through', { model: 'remote' })])
+    commit(ledger, windows, [remoteRow(1, 'through', { model: 'remote' })])
     const dashboard = createDashboard(ledger, 'UTC')
     const fetchPage = async (params: Record<string, string> = {}) =>
       (await request(dashboard, 'usage/rows', { ...window, limit: '1', ...params })).json()

@@ -1,11 +1,10 @@
 const usageHubOptions = (() => {
   const fieldLabels = {
     collectionMode: '采集模式', role: '角色', enabled: '启停', centerGatewayUrl: '中心本机网关',
-    ingestHost: 'OTLP 监听地址', ingestPort: 'OTLP 接收端口', timeZone: '看板时区',
-    requestTimeoutSec: '本机网关请求超时', configRevision: '保存修订', receiverEnabled: '接收开关', publicEndpoint: '设备接收地址',
+    sourceAllowedCidrs: '允许采集的私网范围', timeZone: '看板时区',
+    requestTimeoutSec: '网关请求超时', configRevision: '保存修订',
   }
   const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
-  const localGateway = 'http://127.0.0.1:3425/'
 
   class FieldError extends Error {
     constructor(field, message) {
@@ -29,7 +28,7 @@ const usageHubOptions = (() => {
   function centerEnabled(saved) {
     if (saved && Object.keys(saved).length === 0) return true
     return saved?.enabled === true && saved.role === 'center'
-      && (saved.collectionMode === 'otlp' || saved.collectionMode === 'push')
+      && ['native', 'otlp', 'push'].includes(saved.collectionMode)
   }
 
   function dashboardTimestamp(value) {
@@ -70,18 +69,6 @@ const usageHubOptions = (() => {
     return filters.size ? `?${filters}` : ''
   }
 
-  function publicEndpoint(value) {
-    if (typeof value !== 'string' || /[\s\\?#@\u0000-\u001f\u007f]/u.test(value) || !/^https?:\/\/[^/]/iu.test(value)) return ''
-    try {
-      const url = new URL(value)
-      const host = url.hostname.toLowerCase().replace(/\.$/, '')
-      if (host.includes('*') || /\/v1\/(?:traces|metrics|logs)\/*$/i.test(url.pathname)
-        || host === 'localhost' || host.endsWith('.localhost') || /^(?:127|0)\./.test(host)
-        || ['[::]', '[::1]'].includes(host) || /^\[::ffff:(?:7f[\da-f]{2}|[\da-f]{1,2}):/i.test(host)) return ''
-      return url.href.replace(/\/+$/, '')
-    } catch { return '' }
-  }
-
   function pageServiceLink(service, current, saved) {
     try {
       const url = new URL(service)
@@ -111,14 +98,10 @@ const usageHubOptions = (() => {
 
   function settingsView(saved) {
     const timeout = saved.requestTimeoutSec ?? 30
-    const port = saved.ingestPort ?? 3494
     return {
       enabled: centerEnabled(saved),
-      receiverEnabled: saved.receiverEnabled ?? (saved.enabled === true && centerEnabled(saved)),
-      publicEndpoint: publicEndpoint(saved.publicEndpoint),
-      centerGatewayUrl: gatewayUrl(saved.centerGatewayUrl ?? (saved.collectionMode && saved.receiverEnabled === undefined ? localGateway : '')),
-      ingestHost: saved.ingestHost === undefined ? '127.0.0.1' : isListenAddress(saved.ingestHost) ? saved.ingestHost : '',
-      ingestPort: Number.isFinite(port) ? String(port) : '',
+      centerGatewayUrl: gatewayUrl(saved.centerGatewayUrl),
+      sourceAllowedCidrs: typeof saved.sourceAllowedCidrs === 'string' ? saved.sourceAllowedCidrs : '',
       timeZone: typeof saved.timeZone === 'string' ? saved.timeZone : 'Asia/Shanghai',
       requestTimeoutSec: Number.isFinite(timeout) ? String(timeout) : '',
     }
@@ -133,33 +116,31 @@ const usageHubOptions = (() => {
     try { return Boolean(new URL(`http://[${value}]/`).hostname) } catch { return false }
   }
 
-  function receiverFragment(rawHash) {
+  function sourceFragment(rawHash) {
     const params = new URLSearchParams(typeof rawHash === 'string' ? rawHash.replace(/^#/, '') : '')
-    const value = params.get('add')
-    if (value === '') return '#add'
-    const id = revision(value)
-    if (!id) return ''
-    const result = new URLSearchParams({ add: id })
-    const stage = params.get('stage')
-    if (['register', 'windows', 'receipt'].includes(stage)) result.set('stage', stage)
-    if (params.get('retry') === 'bind') result.set('retry', 'bind')
-    const address = params.get('ip')
-    if (isListenAddress(address)) result.set('ip', address)
-    const port = params.get('port')
-    const portNumber = Number(port)
-    if (String(portNumber) === port && Number.isInteger(portNumber) && portNumber > 0 && portNumber <= 65535) result.set('port', port)
-    const endpoint = publicEndpoint(params.get('endpoint'))
-    if (endpoint) result.set('endpoint', endpoint)
-    const baseline = params.get('revision')
-    if (baseline === 'initial' || revision(baseline)) result.set('revision', baseline)
-    return `#${result}`
+    const add = params.get('add')
+    if (add === '') return '#add'
+    if (revision(add)) return `#add=${add}`
+    const value = params.get('source')
+    return value === 'local' || revision(value) ? `#source=${value}` : ''
   }
 
-  function sourceFragment(rawHash) {
-    const saved = receiverFragment(rawHash)
-    if (saved) return saved
-    const value = new URLSearchParams(typeof rawHash === 'string' ? rawHash.replace(/^#/, '') : '').get('source')
-    return value === 'local' || revision(value) ? `#source=${value}` : ''
+  function sourceCidrs(value) {
+    const entries = value.trim() ? value.trim().split(/\s*,\s*|\s+/u) : []
+    const invalid = () => new FieldError('sourceAllowedCidrs', '请输入私网 CIDR 范围，例如 10.0.0.5/32 或 fd00::5/128。')
+    if (value.length > 2048) throw invalid()
+    for (const entry of entries) {
+      const [ip, prefix, extra] = entry.split('/')
+      const ipv6 = ip.includes(':')
+      const [first, second] = ip.split('.').map(Number)
+      const bits = Number(prefix)
+      const privateRange = ipv6 ? /^f[cd][0-9a-f]{2}:/i.test(ip) && bits >= 7
+        : (first === 10 && bits >= 8) || (first === 172 && second >= 16 && second <= 31 && bits >= 12)
+          || (first === 192 && second === 168 && bits >= 16) || (first === 100 && second >= 64 && second <= 127 && bits >= 10)
+      if (!isListenAddress(ip) || !/^[1-9]\d{0,2}$/.test(prefix ?? '')
+        || !privateRange || bits > (ipv6 ? 128 : 32) || extra !== undefined) throw invalid()
+    }
+    return [...new Set(entries)].join(',')
   }
 
   function isTimeZone(value) {
@@ -168,29 +149,17 @@ const usageHubOptions = (() => {
   }
 
   function settingsPatch(draft) {
-    const { enabled, requestTimeoutSec, ingestPort } = draft
+    const { enabled, requestTimeoutSec } = draft
     if (!Number.isInteger(requestTimeoutSec) || requestTimeoutSec < 1 || requestTimeoutSec > 120) {
       throw new FieldError('requestTimeoutSec', '请输入 1 至 120 的整数。')
     }
     const address = draft.centerGatewayUrl.trim()
     const centerGatewayUrl = gatewayUrl(address) || undefined
-    const ingestHost = draft.ingestHost.trim()
     const timeZone = draft.timeZone.trim()
     if (address && !centerGatewayUrl) throw new FieldError('centerGatewayUrl', '请输入有效的 HTTP(S) 回环网关根地址。')
-    const gateway = new URL(centerGatewayUrl ?? localGateway)
-    const gatewayPort = Number(gateway.port || (gateway.protocol === 'https:' ? 443 : 80))
-    if (!isListenAddress(ingestHost)) throw new FieldError('ingestHost', '请输入监听使用的 IPv4 或 IPv6 地址。')
-    if (!Number.isInteger(ingestPort) || ingestPort < 1 || ingestPort > 65535) {
-      throw new FieldError('ingestPort', '请输入 1 至 65535 之间的接收端口。')
-    }
-    if (ingestPort === 3493 || ingestPort === gatewayPort) {
-      throw new FieldError('ingestPort', '接收端口与插件页面或本机网关冲突，请填写其他端口。')
-    }
     if (!isTimeZone(timeZone)) throw new FieldError('timeZone', '请输入有效的 IANA 时区，例如 Asia/Shanghai。')
-    const endpoint = String(draft.publicEndpoint ?? '').trim()
-    if (endpoint && !publicEndpoint(endpoint)) throw new FieldError('publicEndpoint', '请输入设备可访问的 HTTP(S) 基础地址。')
-    return { collectionMode: 'otlp', role: 'center', enabled, receiverEnabled: draft.receiverEnabled === true,
-      publicEndpoint: publicEndpoint(endpoint), requestTimeoutSec, centerGatewayUrl, ingestHost, ingestPort, timeZone }
+    return { collectionMode: 'native', role: 'center', enabled, sourceAllowedCidrs: sourceCidrs(draft.sourceAllowedCidrs),
+      requestTimeoutSec, centerGatewayUrl, timeZone }
   }
 
   function fieldDifferences(expected, actual) {
@@ -288,7 +257,7 @@ const usageHubOptions = (() => {
     return { refresh, submit, adoptLatest }
   }
 
-  return { FieldError, revision, createId, centerEnabled, dashboardSearch, dashboardTimestamp, pageServiceLink, publicEndpoint,
-    receiverFragment, sourceFragment, settingsView, settingsPatch, createSession }
+  return { FieldError, revision, createId, centerEnabled, dashboardSearch, dashboardTimestamp, pageServiceLink,
+    sourceFragment, settingsView, settingsPatch, createSession }
 })()
 if (typeof window !== 'undefined') window.usageHubOptions = usageHubOptions

@@ -2,8 +2,10 @@ const byId = id => document.getElementById(id)
 const queryToken = document.querySelector('meta[name="usage-query-token"]')?.content
 const host = window.usageHubHost
 let number = new Intl.NumberFormat('zh-CN')
-const viaNames = { through: '网关', direct: '原生本机会话', session: 'OTLP 会话' }
-const callsNotes = { through: '本机按原生请求，OTLP 按网关尝试', conversation: '本机按原生会话请求，OTLP 按会话生成', all: '全部分项，同次业务调用可能重叠' }
+const viaNames = { through: '网关', direct: '本机会话' }
+const callsNotes = { through: '按设备账本汇总原生网关请求', conversation: '按设备账本汇总原生会话请求', all: '全部分项，同次业务调用可能重叠' }
+const sourceProgress = { new: '等待首次同步', catching_up: '正在补齐', rebuilding: '正在重建',
+  recovery_required: '待确认重建', offline: '暂未连通', stalled: '同步暂缓', paused: '已暂停' }
 const scopeNames = { through: '网关', conversation: '会话', all: '全部分项' }
 const periods = ['today', '7d', '30d', 'custom']
 const chartStyles = ['bars', 'line']
@@ -35,6 +37,13 @@ let openPicker
 let activeOption = 0
 let tooltipAnchor
 const expandedModels = new Set()
+const initialModelCount = 6
+let showAllModels = false
+const heatmapDays = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+const hoursPerDay = 24
+const heatmapCells = []
+let heatmapMetric = 'tokens'
+let heatmapIndex = 0
 
 const timestamp = usageHubOptions.dashboardTimestamp
 function validRange(from, to) { return timestamp(from) < timestamp(to) }
@@ -135,15 +144,19 @@ function createTimeFormats(timeZone) {
   }
 }
 
+function usageDateLabel(instant) {
+  const { date, day, year } = timeFormats
+  const currentYear = year.format(Date.parse(usage.readAt))
+  return (year.format(instant) === currentYear ? day : date).format(instant)
+}
+
 function formatRange(from, to) {
   const start = Date.parse(from)
   const end = Date.parse(to)
-  const { clock, date, day, year } = timeFormats
-  const currentYear = year.format(Date.parse(usage.readAt))
-  const dateLabel = instant => (year.format(instant) === currentYear ? day : date).format(instant)
+  const { clock, date } = timeFormats
   const clockLabel = instant => clock.format(instant).replace(/:00$/, '')
-  const endDate = date.format(start) === date.format(end) ? '' : `${dateLabel(end)} `
-  return `${dateLabel(start)} ${clockLabel(start)} – ${endDate}${clockLabel(end)}`
+  const endDate = date.format(start) === date.format(end) ? '' : `${usageDateLabel(end)} `
+  return `${usageDateLabel(start)} ${clockLabel(start)} – ${endDate}${clockLabel(end)}`
 }
 
 function exactValue(node, exact, focusable = true) {
@@ -363,7 +376,8 @@ function sourceCard(source, denominator) {
     ...(state.metric === 'cost' ? [] : [`${cost(totals.cost, totals.unpriced)} 已计价`]),
     ...(totals.unpriced ? [unpricedText(totals.unpriced)] : []),
   ]
-  const secondary = element('span', source.hasPublishedData ? secondaryMetrics.join(' · ') : '用量准备中', 'detail-meta source-meta')
+  const status = sourceProgress[source.freshness]
+  const secondary = element('span', source.hasPublishedData ? secondaryMetrics.join(' · ') : status ?? '用量准备中', 'detail-meta source-meta')
   const sparkline = element('span', undefined, 'source-sparkline')
   if (source.buckets.length) {
     const spark = document.createElementNS(svgNamespace, 'svg')
@@ -384,6 +398,14 @@ function sourceCard(source, denominator) {
   button.type = 'button'
   button.setAttribute('aria-labelledby', name.id)
   const descriptions = [amount.id, secondary.id, share.id]
+  button.append(name, amount, secondary, sparkline, share)
+  const firstRecord = Date.parse(source.coverage?.from)
+  if (source.hasPublishedData && (status || firstRecord > Date.parse(usage.range.from))) {
+    const coverage = element('span', status ?? `中心最早记录 ${usageDateLabel(firstRecord)} ${timeFormats.clock.format(firstRecord)}`, 'source-coverage')
+    coverage.id = `source-coverage-${source.id}`
+    descriptions.push(coverage.id)
+    button.append(coverage)
+  }
   button.setAttribute('aria-pressed', String(state.sourceId === source.id))
   item.append(button)
   if (source.hasPublishedData && [tokens(totals), totals.calls].some(value => compactCount(value) !== String(value))) {
@@ -399,7 +421,6 @@ function sourceCard(source, denominator) {
     selectSource(state.sourceId === source.id ? '' : source.id)
     byId(button.id)?.focus({ preventScroll: true })
   })
-  button.append(name, amount, secondary, sparkline, share)
   return item
 }
 
@@ -420,10 +441,11 @@ function selectView(view) {
   } else if (view === 'details' && !pageState?.loaded) void loadRows(0)
 }
 
-function modelRow(item, denominator, index) {
-  const row = element('li', undefined, 'usage-row model-row')
-  const link = element('button', item.model || '未标注模型', 'text-action')
+function modelRow(item, peak, index, cacheUnknown) {
+  const row = element('li', undefined, 'model-row')
+  const link = element('button', item.model || '未标注模型', 'model-name')
   link.type = 'button'
+  link.title = link.textContent
   link.addEventListener('click', () => {
     state.detailFrom = ''
     state.detailTo = ''
@@ -434,24 +456,42 @@ function modelRow(item, denominator, index) {
     byId('model').focus()
   })
   const totals = item.totals
+  const tokenCount = tokens(totals)
+  const track = element('span', undefined, 'model-track')
+  track.setAttribute('aria-hidden', 'true')
+  const fill = element('i')
+  fill.style.width = `${tokenCount > 0 ? Math.max(1.5, 100 * tokenCount / peak) : 0}%`
+  track.append(fill)
+  const amount = numericNode('span', compactCount(tokenCount), number.format(tokenCount), 'Token')
+  amount.classList.add('model-tokens')
+  const charge = cost(totals.cost, onlyUnpriced(totals))
+  const fee = element('span', charge !== '—' && totals.unpriced ? `${charge}+` : charge, 'model-fee')
+  if (charge === '—') fee.classList.add('muted')
+  if (totals.unpriced) {
+    const feeLabel = `${charge === '—' ? '暂无已计价费用' : `${charge} 已计价`} · ${unpricedText(totals.unpriced)}`
+    fee.title = feeLabel
+    fee.setAttribute('role', 'group')
+    fee.setAttribute('aria-label', feeLabel)
+  }
   const details = element('dl', undefined, 'model-details')
   details.id = `model-fields-${index}`
   for (const [label, value, exact = value] of [
     ['输入 / 输出', pair(totals.input, totals.output), pair(totals.input, totals.output, number.format)],
     ['缓存读 / 写', pair(totals.cacheRead, totals.cacheWrite), pair(totals.cacheRead, totals.cacheWrite, number.format)],
-    ['缓存未知', number.format(totals.cacheUnknownCalls)],
+    ['缓存未知', cacheUnknown],
     ['推理 Token', compactCount(totals.reasoning), number.format(totals.reasoning)],
     ['次数', compactCount(totals.calls), number.format(totals.calls)],
-    ['已计价费用', cost(totals.cost, totals.unpriced)],
+    ['已计价费用', charge],
     ['缺价记录', number.format(totals.unpriced)],
   ]) {
     const field = element('div')
     field.append(element('dt', label), numericNode('dd', value, exact, label))
     details.append(field)
   }
-  const toggle = element('button', '细项', 'quiet list-action disclosure')
+  const toggle = element('button', undefined, 'quiet model-disclosure disclosure')
   toggle.type = 'button'
   toggle.setAttribute('aria-label', `细项 ${link.textContent}`)
+  toggle.title = '细项'
   toggle.setAttribute('aria-controls', details.id)
   const expand = open => {
     details.hidden = !open
@@ -461,11 +501,7 @@ function modelRow(item, denominator, index) {
   }
   expand(expandedModels.has(item.model))
   toggle.addEventListener('click', () => expand(details.hidden))
-  const amount = element('span', undefined, 'list-number')
-  const visible = metricText(totals)
-  amount.append(numericNode('span', visible, metricText(totals, number.format), metricLabels[state.metric]))
-  if (state.metric === 'cost' && totals.unpriced) note(amount, unpricedText(totals.unpriced))
-  row.append(link, amount, metricShare(totals, denominator), toggle, details)
+  row.append(link, track, amount, fee, toggle, details)
   return row
 }
 
@@ -560,16 +596,115 @@ function renderChart() {
   inspectPoint(selectedPoint)
 }
 
-function renderLists(sources, totals) {
+function renderModels(sources) {
+  const models = combine(sources, 'models', 'model')
+    .sort((left, right) => tokens(right.totals) - tokens(left.totals) || left.model.localeCompare(right.model))
+  const peak = models.length ? tokens(models[0].totals) : 0
+  const canExpand = models.length > initialModelCount
+  const expanded = canExpand && showAllModels
+  const visible = expanded ? models : models.slice(0, initialModelCount)
+  byId('model-rows').replaceChildren(...visible.map((item, index) =>
+    modelRow(item, peak, index, number.format(item.totals.cacheUnknownCalls))))
+  byId('models-empty').hidden = models.length > 0
+  byId('model-rows').hidden = models.length === 0
+  const more = byId('models-more')
+  more.hidden = !canExpand
+  more.textContent = !canExpand ? '' : expanded ? '收起模型' : `还有 ${number.format(models.length - initialModelCount)} 个`
+  more.setAttribute('aria-expanded', String(expanded))
+  return models
+}
+
+function renderLists(sources) {
   const denominator = usage.sources.reduce((sum, source) => sum + metricValue(source.totals), 0)
   byId('source-metric').textContent = `${metricLabels[state.metric]}占比`
   byId('summary-rows').replaceChildren(...usage.sources.map(source => sourceCard(source, denominator)))
-  const models = combine(sources, 'models', 'model').sort((left, right) => metricValue(right.totals) - metricValue(left.totals) || left.model.localeCompare(right.model))
-  byId('model-sort').textContent = `按${metricLabels[state.metric]}降序`
-  byId('model-rows').replaceChildren(...models.map((item, index) => modelRow(item, metricValue(totals), index)))
-  byId('models-empty').hidden = models.length > 0
-  byId('model-rows').hidden = models.length === 0
-  return models
+  return renderModels(sources)
+}
+
+function selectHeatmapCell(index, text) {
+  heatmapCells[heatmapIndex].tabIndex = -1
+  heatmapIndex = index
+  const cell = heatmapCells[index]
+  cell.tabIndex = 0
+  byId('heatmap-point').textContent = text ?? cell.getAttribute('aria-label')
+}
+
+function createHeatmap() {
+  const rows = byId('heatmap-rows')
+  const axis = byId('heatmap-hours')
+  for (const day of heatmapDays) {
+    const row = element('tr')
+    cell(row, day, true)
+    for (let hour = 0; hour < hoursPerDay; hour++) {
+      const index = heatmapCells.length
+      const gridCell = cell(row, '')
+      const button = element('button', undefined, 'heatmap-cell')
+      button.type = 'button'
+      button.tabIndex = -1
+      button.addEventListener('focus', () => selectHeatmapCell(index))
+      button.addEventListener('click', () => selectHeatmapCell(index))
+      button.addEventListener('keydown', event => {
+        const moves = {
+          ArrowLeft: index - Number(hour > 0), ArrowRight: index + Number(hour < hoursPerDay - 1),
+          ArrowUp: index - hoursPerDay, ArrowDown: index + hoursPerDay,
+          Home: 0, End: heatmapCells.length - 1,
+        }
+        if (!Object.hasOwn(moves, event.key)) return
+        event.preventDefault()
+        heatmapCells[moves[event.key]]?.focus()
+      })
+      gridCell.append(button)
+      heatmapCells.push(button)
+    }
+    rows.append(row)
+  }
+  for (let hour = 0; hour < hoursPerDay; hour++) cell(axis, hour % 6 ? '' : String(hour))
+}
+
+function heatmapGrades(values, peak) {
+  const nonzero = values.filter(value => value > 0).sort((left, right) => left - right)
+  if (nonzero.length < 8) return value => value > 0 ? Math.ceil(4 * value / peak) : 0
+  const bounds = [.25, .5, .75].map(quantile => nonzero[Math.floor(quantile * nonzero.length)])
+  return value => {
+    if (value === 0) return 0
+    if (value === peak) return 4
+    const bound = bounds.findIndex(limit => value <= limit)
+    return bound < 0 ? 4 : bound + 1
+  }
+}
+
+function renderHeatmap(sources) {
+  byId('heatmap-zone').textContent = usage.range.timeZone
+  const values = Array(heatmapCells.length).fill(0)
+  const complete = sources.every(source => Array.isArray(source.heatmap))
+  const populated = complete && sources.some(source => source.heatmap.some(item => item.tokens > 0 || item.calls > 0))
+  byId('heatmap-body').hidden = !populated
+  const empty = byId('heatmap-empty')
+  empty.hidden = populated
+  if (!populated) {
+    empty.textContent = complete ? '此时段暂无用量。' : '暂时无法读取按时段用量。'
+    return
+  }
+  for (const source of sources) {
+    for (const item of source.heatmap) values[item.slot] += item[heatmapMetric]
+  }
+  const peak = Math.max(...values)
+  const grade = heatmapGrades(values, peak)
+  for (const [index, button] of heatmapCells.entries()) {
+    const day = heatmapDays[Math.floor(index / hoursPerDay)]
+    const hour = String(index % hoursPerDay).padStart(2, '0')
+    const unit = heatmapMetric === 'tokens' ? ' Token' : ' 次'
+    const label = `${day} ${hour}:00 · ${number.format(values[index])}${unit}`
+    button.setAttribute('data-level', String(grade(values[index])))
+    button.setAttribute('aria-label', label)
+    button.setAttribute('data-exact', label)
+  }
+  if (document.activeElement === heatmapCells[heatmapIndex]) selectHeatmapCell(heatmapIndex)
+  else {
+    const index = values.indexOf(peak)
+    const text = peak > 0 ? `峰值：${heatmapCells[index].getAttribute('aria-label')}` : `此时段${metricLabels[heatmapMetric]}为 0`
+    selectHeatmapCell(index, text)
+  }
 }
 
 function visibleSources() { return usage.sources.filter(source => !state.sourceId || source.id === state.sourceId) }
@@ -617,10 +752,11 @@ function render() {
   readAt.textContent = timeFormats.clock.format(readInstant)
   readAt.title = timeFormats.full.format(readInstant)
   setOptions('source', [['', '全部来源'], ...usage.sources.map(source => [source.id, source.name])], state.sourceId)
-  const models = renderLists(sources, totals)
+  const models = renderLists(sources)
+  renderHeatmap(sources)
   byId('usage-empty').hidden = models.length > 0
   byId('usage-empty-title').textContent = published ? '此时段暂无用量' : '用量准备中'
-  byId('usage-empty-hint').textContent = published ? '可切换统计时段或来源。' : '收到首批用量后，此处会显示统计结果。'
+  byId('usage-empty-hint').textContent = published ? '可切换统计时段或来源。' : '首次同步完成后，此处会显示统计结果。'
   const names = models.map(item => item.model)
   if (state.model !== null && !names.includes(state.model)) names.push(state.model)
   setOptions('model', [['', '全部模型'], ...names.map(name => [`model:${name}`, name || '未标注模型'])], state.model === null ? '' : `model:${state.model}`)
@@ -636,9 +772,6 @@ function render() {
 function detailRow(item, today) {
   const row = element('tr')
   const source = usage.sources.find(source => source.id === item.sourceId)
-  const primaryUsage = item.input + item.output > 0
-  const isOtlp = source?.transport === 'otlp'
-  const hasUsage = primaryUsage || (isOtlp && item.cacheRead + item.cacheWrite > 0)
   appendTime(cell(row, '', true), item.t, today)
   cell(row, source?.name ?? '来源')
   cell(row, item.model || '未标注模型')
@@ -649,9 +782,8 @@ function detailRow(item, today) {
   if (item.cacheUnknown) note(cache, '缓存计数未知')
   else cache.append(numericNode('span', pair(item.cacheRead, item.cacheWrite), pair(item.cacheRead, item.cacheWrite, number.format), '缓存读 / 写'))
   cell(row).append(numericNode('span', compactCount(item.reasoning), number.format(item.reasoning), '推理 Token'))
-  const price = item.cost !== null && (primaryUsage || isOtlp) ? item.cost : null
-  const priceCell = cell(row, cost(price))
-  if (price === null && hasUsage) priceCell.title = '缺价'
+  const priceCell = cell(row, cost(item.cost))
+  if (item.cost === null && item.input + item.output > 0) priceCell.title = '缺价'
   cell(row, item.status == null ? '—' : String(item.status))
   const elapsed = cell(row, duration(item.durationMs))
   if (Number.isFinite(item.durationMs) && item.durationMs > 0) elapsed.title = `${number.format(item.durationMs)} 毫秒`
@@ -834,11 +966,14 @@ function applyCustomRange(event) {
   void refresh()
 }
 
-byId('custom-range').addEventListener('submit', applyCustomRange)
+const customRange = byId('custom-range')
+const submitCustomRange = () => customRange.dispatchEvent(new Event('submit', { cancelable: true }))
+customRange.addEventListener('submit', applyCustomRange)
+byId('apply-range').addEventListener('click', submitCustomRange)
 for (const field of ['from', 'to']) byId(field).addEventListener('keydown', event => {
   if (event.key !== 'Enter' || event.isComposing) return
   event.preventDefault()
-  byId('custom-range').requestSubmit()
+  submitCustomRange()
 })
 for (const id of ['via', 'source', 'model', 'bucket']) {
   const button = byId(id)
@@ -888,6 +1023,22 @@ byId('bucket').addEventListener('change', () => {
   void refresh(0, matchesSummary() ? usage.range : undefined)
 })
 for (const metric of metrics) byId(`metric-${metric}`).addEventListener('click', () => { state.metric = metric; render() })
+createHeatmap()
+for (const metric of ['tokens', 'calls']) byId(`heatmap-${metric}`).addEventListener('click', () => {
+  if (metric === heatmapMetric) return
+  byId(`heatmap-${heatmapMetric}`).setAttribute('aria-pressed', 'false')
+  heatmapMetric = metric
+  byId(`heatmap-${heatmapMetric}`).setAttribute('aria-pressed', 'true')
+  hideExactTooltip()
+  if (matchesSummary()) renderHeatmap(visibleSources())
+})
+byId('models-more').addEventListener('click', () => {
+  showAllModels = !showAllModels
+  hideExactTooltip()
+  const hadFocus = document.activeElement === byId('models-more')
+  renderModels(visibleSources())
+  if (hadFocus && showAllModels) byId('model-rows').children[initialModelCount]?.firstElementChild.focus()
+})
 for (const chart of chartStyles) byId(`chart-${chart}`).addEventListener('click', () => {
   if (state.chart === chart) return
   state.chart = chart

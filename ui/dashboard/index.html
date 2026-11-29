@@ -25,9 +25,9 @@
         <button id="period-30d" type="button" aria-pressed="false">近 30 天</button>
         <button id="period-custom" type="button" aria-pressed="false" aria-expanded="false" aria-controls="custom-range">自定义</button>
       </div>
-      <div class="inline-field"><span id="via-label">口径</span><button id="via" class="picker" type="button" aria-labelledby="via-label via-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="via-value">网关</span></button></div>
+      <div class="inline-field"><span id="via-label">口径</span><button id="via" class="picker quiet" type="button" aria-labelledby="via-label via-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="via-value">网关</span></button></div>
       <div class="dashboard-actions">
-        <button id="refresh" type="button">刷新</button>
+        <button id="refresh" class="quiet" type="button">刷新</button>
         <div id="billing" class="billing" hidden><span>已计价估算费用</span><strong id="billed"></strong><span id="unpriced" hidden></span></div>
         <a id="settings" class="quiet" href="../sources/">配置</a>
       </div>
@@ -35,19 +35,19 @@
     <form id="custom-range" class="range-form panel" novalidate hidden>
       <label for="from">开始时间<input id="from" type="text" required maxlength="40" placeholder="2026-11-27T08:00:00+08:00" autocomplete="off" spellcheck="false" aria-describedby="range-hint"></label>
       <label for="to">结束时间<input id="to" type="text" required maxlength="40" placeholder="2026-11-27T09:00:00+08:00" autocomplete="off" spellcheck="false" aria-describedby="range-hint"></label>
-      <button id="apply-range" class="primary" type="submit">应用时间</button>
+      <button id="apply-range" class="primary" type="button">应用时间</button>
       <small id="range-hint" class="muted">使用带时区偏移或 Z 的时间。区间含开始、不含结束。</small>
       <span id="range-error" class="status-text" role="status" data-tone="error"></span>
     </form>
-    <div class="feedback"><span id="notice" class="status-text" role="status" data-tone="pending">正在读取用量…</span><button id="retry" type="button" hidden>重试</button><button id="reload" type="button" hidden>重新加载页面</button></div>
+    <div class="feedback"><span id="notice" class="status-text" role="status" data-tone="pending">正在读取用量…</span><button id="retry" class="quiet" type="button" hidden>重试</button><button id="reload" class="quiet" type="button" hidden>重新加载页面</button></div>
     <div id="loading" class="panel loading-stats" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     <aside id="register-banner" class="register-banner" hidden>
       <strong>当前仅展示中心本机用量，尚未配置其他来源。</strong><a id="register" href="../sources/#add">配置来源</a>
     </aside>
     <div id="results" aria-busy="true" hidden>
       <div class="scope-bar">
-        <div class="inline-field"><span id="source-label">来源</span><button id="source" class="picker" type="button" aria-labelledby="source-label source-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="source-value">全部来源</span></button></div>
-        <div id="model-field" class="inline-field" hidden><span id="model-label">模型</span><button id="model" class="picker" type="button" aria-labelledby="model-label model-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="model-value">全部模型</span></button></div>
+        <div class="inline-field"><span id="source-label">来源</span><button id="source" class="picker quiet" type="button" aria-labelledby="source-label source-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="source-value">全部来源</span></button></div>
+        <div id="model-field" class="inline-field" hidden><span id="model-label">模型</span><button id="model" class="picker quiet" type="button" aria-labelledby="model-label model-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="model-value">全部模型</span></button></div>
         <div class="scope-time muted"><span id="range-label"></span><span>更新于 <time id="read-at"></time></span></div>
       </div>
       <div id="overview">
@@ -86,13 +86,36 @@
           </div>
         </section>
         <section class="list-section" aria-labelledby="sources-heading">
-          <div class="toolbar list-heading"><h2 id="sources-heading" class="section-heading">来源分布</h2><small id="source-metric" class="muted"></small></div>
+          <div class="toolbar list-heading"><h2 id="sources-heading" class="config-group-title">来源分布</h2><small id="source-metric" class="muted"></small></div>
           <ul id="summary-rows" class="source-cards" role="list" aria-labelledby="sources-heading"></ul>
         </section>
-        <section class="panel list-panel" aria-labelledby="models-heading">
-          <div class="toolbar"><h2 id="models-heading" class="section-heading">模型排行</h2><small id="model-sort" class="muted"></small></div>
+        <section class="panel model-card" aria-labelledby="models-heading">
+          <h2 id="models-heading">模型</h2>
           <div id="models-empty" class="empty-state" hidden><strong>暂无模型用量</strong><p>可扩大统计时段或切换来源。</p></div>
-          <ul id="model-rows" class="usage-list" role="list" aria-labelledby="models-heading"></ul>
+          <ul id="model-rows" class="model-rows" role="list" aria-labelledby="models-heading"></ul>
+          <button id="models-more" class="quiet" type="button" aria-controls="model-rows" aria-expanded="false" hidden>还有更多模型</button>
+        </section>
+        <section class="panel heatmap-card" aria-labelledby="heatmap-heading">
+          <div class="toolbar heatmap-heading">
+            <h2 id="heatmap-heading">按时段</h2>
+            <span id="heatmap-zone" class="muted"></span>
+            <div class="segmented" role="group" aria-label="热力图指标">
+              <button id="heatmap-tokens" type="button" aria-pressed="true">Token</button>
+              <button id="heatmap-calls" type="button" aria-pressed="false">次数</button>
+            </div>
+          </div>
+          <div id="heatmap-empty" class="empty-state" hidden></div>
+          <div id="heatmap-body" hidden>
+            <table class="heatmap-grid" aria-label="每周各小时用量" aria-describedby="heatmap-help">
+              <tbody id="heatmap-rows"></tbody>
+              <tfoot><tr id="heatmap-hours"><td></td></tr></tfoot>
+            </table>
+            <small id="heatmap-help" class="sr-only">使用方向键查看相邻时段，Home 和 End 跳至本周首末时段。</small>
+            <div class="heatmap-footer">
+              <p id="heatmap-point"></p>
+              <span class="heatmap-legend" aria-hidden="true">少 <i data-level="0"></i><i data-level="1"></i><i data-level="2"></i><i data-level="3"></i><i data-level="4"></i> 多</span>
+            </div>
+          </div>
         </section>
       </div>
       <section id="rows-section" class="panel" aria-labelledby="rows-heading" hidden>

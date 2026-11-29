@@ -15,7 +15,7 @@ type PageOptions = {
   revision(value: unknown): string
   createId(): string
   dashboardSearch(raw: unknown): string
-  receiverFragment(raw: unknown): string
+  sourceFragment(raw: unknown): string
   pageServiceLink(service: unknown, current: string, saved?: Options): string
   settingsView(saved: Options): Options
   settingsPatch(draft: Options): Options
@@ -33,7 +33,7 @@ const source = readFileSync(new URL('../../page/options.js', import.meta.url), '
 const page = runInNewContext(`${source}\nusageHubOptions`, { crypto, URL, URLSearchParams, Intl }) as PageOptions
 const revisionOne = '11111111-1111-4111-8111-111111111111'
 const settings = { enabled: true, centerGatewayUrl: 'http://127.0.0.1:3425/',
-  ingestHost: '127.0.0.1', ingestPort: 3494, timeZone: 'Asia/Shanghai', requestTimeoutSec: 30,
+  sourceAllowedCidrs: '', timeZone: 'Asia/Shanghai', requestTimeoutSec: 30,
 }
 const original = { ...settings, collectionMode: 'otlp', role: 'center', configRevision: revisionOne }
 const configuration = readFileSync(new URL('../../page/configuration.js', import.meta.url), 'utf8')
@@ -138,18 +138,19 @@ function harness(initial: Options = original) {
 }
 
 describe('plugin Options page', () => {
-  test('defaults to local collection and validates its gateway, listener and sender endpoint', () => {
-    const defaults = { ...settings, centerGatewayUrl: '', receiverEnabled: false, publicEndpoint: '', ingestPort: '3494', requestTimeoutSec: '30' }
+  test('defaults to local collection and validates its gateway and the remote allowlist', () => {
+    const defaults = { ...settings, centerGatewayUrl: '', requestTimeoutSec: '30' }
     expect(page.settingsView({})).toEqual(defaults)
-    expect(page.settingsView({ collectionMode: 'pull', role: 'center', enabled: true })).toMatchObject({ enabled: false, receiverEnabled: false })
-    expect(page.settingsView(original)).toEqual({ ...defaults, centerGatewayUrl: settings.centerGatewayUrl, receiverEnabled: true })
-    const draft = { ...settings, centerGatewayUrl: 'http://[::1]:3425', ingestHost: '::', requestTimeoutSec: 60 }
-    expect(page.settingsPatch(draft)).toEqual({ ...draft, collectionMode: 'otlp', role: 'center', centerGatewayUrl: 'http://[::1]:3425/', receiverEnabled: false, publicEndpoint: '' })
+    expect(page.settingsView({ collectionMode: 'pull', role: 'center', enabled: true })).toMatchObject({ enabled: false })
+    expect(page.settingsView(original)).toEqual({ ...defaults, centerGatewayUrl: settings.centerGatewayUrl })
+    const draft = { ...settings, centerGatewayUrl: 'http://[::1]:3425', sourceAllowedCidrs: '10.0.0.5/32  fd00::5/128', requestTimeoutSec: 60 }
+    expect(page.settingsPatch(draft)).toEqual({ ...draft, collectionMode: 'native', role: 'center', centerGatewayUrl: 'http://[::1]:3425/',
+      sourceAllowedCidrs: '10.0.0.5/32,fd00::5/128' })
     expect(page.settingsPatch({ ...draft, centerGatewayUrl: '' }).centerGatewayUrl).toBeUndefined()
-    for (const publicEndpoint of ['file://fixture', 'http://[::1]', 'http://127.1', 'http://0.0.0.0', 'http://user@fixture/', 'https://example.org/?x=1']) {
-      expect(() => page.settingsPatch({ ...draft, publicEndpoint })).toThrow(/基础地址/)
+    for (const sourceAllowedCidrs of ['127.0.0.1/32', '10.0.0.0/7', '10.0.0.0/33', '10.0.0.0/032', '10.0.0.5', 'fd00::/6', 'fe80::/64',
+      '172.15.0.0/16', '100.128.0.0/24', '192.0.2.2/32', 'fd00::/129', '10.0.0.5/32,']) {
+      expect(() => page.settingsPatch({ ...draft, sourceAllowedCidrs })).toThrow(/私网 CIDR 范围/)
     }
-    expect(page.settingsPatch({ ...draft, publicEndpoint: 'https://collector.example.org/otlp/' }).publicEndpoint).toBe('https://collector.example.org/otlp')
     for (const url of ['https://other.example/', 'http://127.0.0.1/?', 'http://127.0.0.1/#',
       'http://127.0.0.1/anything/..', 'http://@127.0.0.1', 'ftp://127.0.0.1/']) {
       expect(() => page.settingsPatch({ ...draft, centerGatewayUrl: url })).toThrow(/回环网关根地址/)
@@ -157,24 +158,22 @@ describe('plugin Options page', () => {
     for (const timeout of [0, 121, Number.NaN, 1.5]) {
       expect(() => page.settingsPatch({ ...draft, requestTimeoutSec: timeout })).toThrow(/1 至 120/)
     }
-    for (const ingestPort of [3425, 3493]) expect(() => page.settingsPatch({ ...draft, ingestPort })).toThrow(/冲突/)
-    expect(() => page.settingsPatch({ ...draft, ingestHost: '256.1.1.1' })).toThrow(/监听/)
     expect(() => page.settingsPatch({ ...draft, timeZone: 'Fixture/Unknown' })).toThrow(/时区/)
   })
 
-  test('uses saved center values on upgrade and confirms an OTLP settings write', async () => {
+  test('uses saved center values on upgrade and confirms a native settings write', async () => {
     const legacyCenter = { ...original, collectionMode: 'push', centerGatewayUrl: 'http://127.0.0.1:3567/',
       ingestHost: '0.0.0.0', ingestPort: 4318, timeZone: 'UTC', requestTimeoutSec: 10,
     }
     const view = page.settingsView(legacyCenter)
-    expect(view).toEqual({ ...settings, receiverEnabled: true, publicEndpoint: '', centerGatewayUrl: legacyCenter.centerGatewayUrl,
-      ingestHost: '0.0.0.0', ingestPort: '4318', timeZone: 'UTC', requestTimeoutSec: '10',
+    expect(view).toEqual({ ...settings, centerGatewayUrl: legacyCenter.centerGatewayUrl,
+      timeZone: 'UTC', requestTimeoutSec: '10',
     })
-    const patch = page.settingsPatch({ ...view, ingestPort: 4318, requestTimeoutSec: 10 })
+    const patch = page.settingsPatch({ ...view, requestTimeoutSec: 10 })
     const ui = harness(legacyCenter)
     await ui.refresh()
     await ui.submit(patch)
-    expect(ui.last).toMatchObject({ result: 'confirmed', saved: { ...patch, collectionMode: 'otlp' } })
+    expect(ui.last).toMatchObject({ result: 'confirmed', saved: { ...patch, collectionMode: 'native' } })
     expect(page.settingsView(ui.last.saved!)).toEqual(view)
   })
 
@@ -210,15 +209,11 @@ describe('plugin Options page', () => {
     expect(new URLSearchParams(page.dashboardSearch(String(new URLSearchParams({ ...filters, view: 'overview' })))).has('detailFrom')).toBe(false)
   })
 
-  test('keeps the device recovery ID and only validated listener and endpoint fields', () => {
-    const params = new URLSearchParams({ add: revisionOne, stage: 'register', retry: 'bind', ip: '0.0.0.0',
-      port: '3494', endpoint: 'https://hub.example/otlp/', revision: 'initial', digest: 'fixture' })
-    expect(Object.fromEntries(new URLSearchParams(page.receiverFragment(`#${params}`).slice(1)))).toEqual({
-      add: revisionOne, stage: 'register', retry: 'bind', ip: '0.0.0.0', port: '3494', endpoint: 'https://hub.example/otlp', revision: 'initial',
-    })
-    expect(page.receiverFragment('#add&digest=fixture')).toBe('#add')
-    expect(page.receiverFragment('#add=other&stage=register')).toBe('')
-    expect(page.receiverFragment(`#add=${revisionOne}&port=3494%0A&ip=1.2.3.4%0A&endpoint=https%3A%2F%2Ffixture%40hub.example%2F&revision=fixture`)).toBe(`#add=${revisionOne}`)
+  test('keeps only a valid device recovery ID or selected source in navigation fragments', () => {
+    expect(page.sourceFragment(`#add=${revisionOne}&endpoint=http%3A%2F%2F10.0.0.5&key=fixture`)).toBe(`#add=${revisionOne}`)
+    expect(page.sourceFragment('#add&key=fixture')).toBe('#add')
+    expect(page.sourceFragment('#add=other&key=fixture')).toBe('')
+    expect(page.sourceFragment('#source=local&endpoint=fixture')).toBe('#source=local')
   })
 
   test('merges retained settings and can enable or stop the service through confirmed readbacks', async () => {
@@ -340,7 +335,7 @@ describe('plugin Options page', () => {
     await different.refresh()
     different.afterWrite(() => different.update({ requestTimeoutSec: 40 }))
     await different.submit({ requestTimeoutSec: 20 })
-    expect(different.last).toMatchObject({ result: 'readback_mismatch', saved: original, differences: ['本机网关请求超时'] })
+    expect(different.last).toMatchObject({ result: 'readback_mismatch', saved: original, differences: ['网关请求超时'] })
   })
 
   test('retries a failed readback with a single write', async () => {

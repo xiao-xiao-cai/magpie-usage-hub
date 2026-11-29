@@ -1,6 +1,16 @@
-import { readDigest, readRevision, readSourceId } from '../sync/protocol.ts'
+import { readRevision, readSourceId } from '../sync/protocol.ts'
 import { failure, isRecord, jsonReply, readJsonBody } from './http.ts'
-import { CenterFailure, type CenterLedger, type SourceEdit } from './ledger.ts'
+import { CenterFailure, type CenterLedger, type NativeConnection, type SourceEdit } from './ledger.ts'
+
+export type SyncStatus = {
+  syncing: boolean; totalRows: number | null; syncError: string | null; nextAttemptAt: string | null; lastAttemptAt: string | null
+}
+const emptySyncStatus: SyncStatus = { syncing: false, totalRows: null, syncError: null, nextAttemptAt: null, lastAttemptAt: null }
+type SourceSync = {
+  status(id: string): SyncStatus | undefined
+  changed(id?: string, restartBackfill?: boolean): void
+  verify(connection: NativeConnection, signal: AbortSignal): Promise<NativeConnection>
+}
 
 function readName(value: unknown): string | null {
   if (typeof value !== 'string') return null
@@ -9,17 +19,22 @@ function readName(value: unknown): string | null {
   return name
 }
 
-function readEdit(value: unknown): SourceEdit | null {
-  if (!isRecord(value)) return null
+function readConnection(endpoint: unknown, key: unknown): NativeConnection {
+  if (typeof endpoint !== 'string' || endpoint.length > 256) throw new CenterFailure(400, 'source_endpoint_invalid')
+  if (typeof key !== 'string' || !/^[\x21-\x7e]{1,512}$/u.test(key)) throw new CenterFailure(400, 'source_key_invalid')
+  return { endpoint, key }
+}
+
+function readEdit(value: Record<string, unknown>, ledger: CenterLedger): SourceEdit | null {
   const revision = readRevision(value.revision)
   if (!revision) return null
+  ledger.assertRevision(revision)
   const { action, enabled } = value
   if (action === 'create') {
     const id = value.id === undefined ? undefined : readRevision(value.id)
     const name = readName(value.name)
-    const digest = readDigest(value.digest)
-    if (id === null || !name || !digest || (enabled !== undefined && typeof enabled !== 'boolean')) return null
-    return { revision, action, id, name, digest, enabled: enabled ?? true }
+    if (id === null || !name || (enabled !== undefined && typeof enabled !== 'boolean')) return null
+    return { revision, action, id, name, connection: readConnection(value.endpoint, value.key), enabled: enabled ?? true }
   }
 
   const id = readSourceId(value.id)
@@ -27,25 +42,22 @@ function readEdit(value: unknown): SourceEdit | null {
   if (action === 'update') {
     const name = value.name === undefined ? undefined : readName(value.name)
     if (name === null || (enabled !== undefined && typeof enabled !== 'boolean')) return null
-    if (name === undefined && enabled === undefined) return null
-    return { revision, action, id, ...(name === undefined ? {} : { name }), ...(enabled === undefined ? {} : { enabled }) }
+    const connection = value.endpoint === undefined && value.key === undefined ? undefined :
+      readConnection(value.endpoint === undefined ? ledger.getConnection(id).endpoint : value.endpoint, value.key)
+    if (name === undefined && enabled === undefined && !connection) return null
+    return { revision, action, id, name, enabled, connection }
   }
-  if (action === 'rotate') {
-    const digest = readDigest(value.digest)
-    return digest ? { revision, action, id, digest } : null
-  }
-  if (action === 'revoke') {
-    const { slot } = value
-    return slot === 'current' || slot === 'pending' || slot === 'all' ? { revision, action, id, slot } : null
-  }
-  return action === 'rebuild' ? { revision, action, id } : null
+  return action === 'rebuild' || action === 'retry' ? { revision, action, id } : null
 }
 
-function describe(snapshot: ReturnType<CenterLedger['managementSnapshot']>, status = 200): Response {
-  return jsonReply({ revision: snapshot.revision, sources: snapshot.sources.map(({ activeGeneration, ...source }) => source) }, status)
-}
+export function createSourceManagement(ledger: CenterLedger, sync: SourceSync) {
+  function describe(snapshot: ReturnType<CenterLedger['managementSnapshot']>, status = 200): Response {
+    return jsonReply({ revision: snapshot.revision, sources: snapshot.sources.map(source => {
+      const { activeGeneration, ...summary } = source
+      return { ...summary, ...(sync.status(source.id) ?? emptySyncStatus), ...ledger.readSyncProgress(source.id) }
+    }) }, status)
+  }
 
-export function createSourceManagement(ledger: CenterLedger) {
   return async function manage(request: Request): Promise<Response> {
     const { pathname } = new URL(request.url)
     if (pathname !== '/api/sources') return failure(404, 'source_not_found')
@@ -55,9 +67,20 @@ export function createSourceManagement(ledger: CenterLedger) {
       if (request.method !== 'POST') return new Response(null, { status: 405, headers: { Allow: 'GET, POST' } })
       const body = await readJsonBody(request, 16 * 1024)
       if (body instanceof Response) return body
-      const edit = readEdit(body.value)
+      if (!isRecord(body.value)) return failure(400, 'invalid_source')
+      if (body.value.action === 'test') {
+        await sync.verify(readConnection(body.value.endpoint, body.value.key), request.signal)
+        return jsonReply({ ok: true })
+      }
+      const edit = readEdit(body.value, ledger)
       if (!edit) return failure(400, 'invalid_source')
-      return describe(ledger.editSource(edit), edit.action === 'create' ? 201 : 200)
+      if ((edit.action === 'create' || edit.action === 'update') && edit.connection) {
+        edit.connection = await sync.verify(edit.connection, request.signal)
+        if (request.signal.aborted) return failure(409, 'source_request_cancelled')
+      }
+      const current = ledger.editSource(edit)
+      sync.changed(edit.id, edit.action === 'rebuild' || edit.action === 'update' && edit.connection !== undefined)
+      return describe(current, edit.action === 'create' ? 201 : 200)
     } catch (error) {
       if (error instanceof CenterFailure) return failure(error.httpStatus, error.code)
       return failure(503, 'source_save_failed')

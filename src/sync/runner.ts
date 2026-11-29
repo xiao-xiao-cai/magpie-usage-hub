@@ -1,5 +1,5 @@
 import type { Diagnostics } from '../diagnostics.ts'
-import { GatewayFailure, readNativeChanges } from '../gateway/client.ts'
+import { GatewayFailure, readNativeChanges, verifyNativeSource, type GatewayConnection } from '../gateway/client.ts'
 import { logRuntime } from '../host.ts'
 import { StateError } from '../state/errors.ts'
 import { mapNativePage } from './mapping.ts'
@@ -15,7 +15,7 @@ export type ReportingTarget = {
   recover(report: RecoveryReport): Checkpoint
 }
 
-type SyncOptions = { gateway: URL; timeoutMs: number; sourceId: string }
+type SyncOptions = { gateway: URL | GatewayConnection; timeoutMs: number; sourceId: string; signal?: AbortSignal }
 type Observe = (checkpoint: Checkpoint, committed: boolean) => void
 
 function verifySource(checkpoint: Checkpoint, sourceId: string, centerId?: string) {
@@ -28,6 +28,8 @@ export async function synchronizeRound(
   options: SyncOptions, target: ReportingTarget, observe: Observe,
 ): Promise<Checkpoint> {
   const until = performance.now() + 30_000
+  const { gateway, timeoutMs, signal } = options
+  signal?.throwIfAborted()
   let checkpoint = target.checkpoint()
   verifySource(checkpoint, options.sourceId)
   observe(checkpoint, false)
@@ -37,10 +39,15 @@ export async function synchronizeRound(
   for (let index = 0; index < 5; index += 1) {
     let nativePage: unknown
     try {
-      nativePage = await readNativeChanges(options.gateway, checkpoint.cursor, options.timeoutMs)
+      nativePage = await readNativeChanges(gateway, checkpoint.cursor, timeoutMs, signal)
     } catch (error) {
+      signal?.throwIfAborted()
       const reason = error instanceof GatewayFailure ? readCursorFailure(error.code) : null
       if (!reason) throw error
+      if (reason === 'cursor_expired' && !(gateway instanceof URL)) {
+        await verifyNativeSource(gateway, timeoutMs, signal)
+        signal?.throwIfAborted()
+      }
       const recovered = target.recover({ sourceId: options.sourceId, revision: checkpoint.revision, reason })
       verifySource(recovered, options.sourceId, centerId)
       if (recovered.revision === checkpoint.revision || (recovered.phase !== 'rebuilding' && recovered.phase !== 'recovery_required')) {
@@ -49,6 +56,7 @@ export async function synchronizeRound(
       observe(recovered, false)
       return recovered
     }
+    signal?.throwIfAborted()
     const page = mapNativePage(nativePage, checkpoint)
     const receipt = target.commit(page)
     checkpoint = receipt.checkpoint

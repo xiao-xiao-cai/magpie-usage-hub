@@ -49,7 +49,6 @@ function harness(hash = '', initialView = 'sources') {
     return link
   })
   const panels = new Map(['sources', 'settings', 'status'].map(view => [view, document.getElementById(`config-${view}`)]))
-  const toolbar = document.getElementById('source-toolbar')
   const dashboard = document.getElementById('back-dashboard')
   const window = Object.assign(new EventTarget(), {
     location,
@@ -78,7 +77,7 @@ function harness(hash = '', initialView = 'sources') {
     location.hash = hashValue
     window.dispatchEvent(new Event(eventName))
   }
-  return { document, location, links, panels, toolbar, dashboard, entered, left, route, get currentView() { return currentView } }
+  return { document, location, links, panels, dashboard, entered, left, route, get currentView() { return currentView } }
 }
 
 test('switches configuration panels and browser history without document navigation', () => {

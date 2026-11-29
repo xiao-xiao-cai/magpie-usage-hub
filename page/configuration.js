@@ -3,7 +3,7 @@
   const config = window.usageHubConfig
   const element = id => document.getElementById(id)
   const inputs = Object.fromEntries(Object.keys(options.settingsView({})).map(name => [name, element(name)]))
-  const offInputs = { enabled: element('enabled-off'), receiverEnabled: element('receiverEnabled-off') }
+  const offInputs = { enabled: element('enabled-off') }
   const form = element('settings-form')
   const retry = element('retry-save')
   const reload = element('reload-options')
@@ -165,10 +165,10 @@
         await new Promise(resolve => setTimeout(resolve, delay))
         continue
       }
-      const { values, ingestPort, requestTimeoutSec } = queued
+      const { values, requestTimeoutSec } = queued
       queued = undefined
       try {
-        const patch = options.settingsPatch({ ...values, ingestPort, requestTimeoutSec })
+        const patch = options.settingsPatch({ ...values, requestTimeoutSec })
         if (!hasDraft(options.settingsView(patch))) {
           renderSettings(saved, values)
           message(hasDraft() ? '有未保存的更改。' : '')
@@ -225,7 +225,6 @@
     if (!saved || snapshot.refreshing || snapshot.pending || snapshot.differences) return
     queued = {
       values: Object.fromEntries(Object.keys(inputs).map(name => [name, inputValue(name)])),
-      ingestPort: inputs.ingestPort.valueAsNumber,
       requestTimeoutSec: inputs.requestTimeoutSec.valueAsNumber,
     }
     if (!saving) saving = saveQueued().finally(() => {

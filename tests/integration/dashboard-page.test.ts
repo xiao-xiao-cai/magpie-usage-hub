@@ -15,11 +15,11 @@ const middle = '2026-11-27T01:00:00.000Z'
 const buckets = [{ from: range.from, to: middle, totals }, { from: middle, to: range.to, totals }]
 const local = { id: 'local', name: '中心本机', transport: 'local', freshness: 'current', lastSyncedAt: observedAt, hasPublishedData: true,
   coverage: { from: range.from, to: range.to }, totals, buckets, models: [{ model: '', totals }], gap: null }
-const windows = { ...local, id: '01ed2b80-c848-48f1-b7a2-5852505416d5', name: 'Windows 合成来源', transport: 'otlp',
-  freshness: 'receiving', lastSyncedAt: null, lastPageAt: observedAt }
-const waiting = { ...windows, freshness: 'waiting', hasPublishedData: false, totals: empty, buckets: [], models: [] }
-const row = { sourceId: windows.id, model: '', t: '2026-11-27T08:00:00+08:00', via: 'session', handedOn: false,
-  input: 0, output: 0, cacheRead: 11, cacheWrite: 0, reasoning: 0, cacheUnknown: true, cost: null, status: null, durationMs: 0 }
+const windows = { ...local, id: '01ed2b80-c848-48f1-b7a2-5852505416d5', name: 'Windows 合成来源', transport: 'native',
+  lastPageAt: observedAt }
+const waiting = { ...windows, freshness: 'new', hasPublishedData: false, totals: empty, buckets: [], models: [] }
+const row = { sourceId: windows.id, model: '', t: '2026-11-27T08:00:00+08:00', via: 'direct', handedOn: false,
+  input: 1, output: 0, cacheRead: 11, cacheWrite: 0, reasoning: 0, cacheUnknown: true, cost: null, status: null, durationMs: 0 }
 
 class Control extends EventTarget {
   id = ''
@@ -33,8 +33,9 @@ class Control extends EventTarget {
   children: Control[] = []
   attributes = new Map<string, string>()
   classList = { add() {}, remove() {} }
-  style = { left: '', top: '', height: '', minWidth: '', maxWidth: '', maxHeight: '' }
+  style = { left: '', top: '', width: '', height: '', minWidth: '', maxWidth: '', maxHeight: '' }
   onFocus?: (control: Control) => void
+  get firstElementChild() { return this.children[0] ?? null }
   append(...children: Control[]) { this.children.push(...children) }
   replaceChildren(...children: Control[]) { this.children = children }
   setAttribute(name: string, value: string) { this.attributes.set(name, value) }
@@ -49,7 +50,6 @@ class Control extends EventTarget {
   getBoundingClientRect() { return { left: 8, top: 8, bottom: 32, width: 300, height: 24 } }
   getClientRects() { return this.hidden ? [] : [this.getBoundingClientRect()] }
   scrollIntoView() {}
-  requestSubmit() { this.dispatchEvent(new Event('submit', { cancelable: true })) }
 }
 
 function documentHarness() {
@@ -57,9 +57,12 @@ function documentHarness() {
   const document = Object.assign(new EventTarget(), { activeElement: undefined as Control | undefined,
     documentElement: { dataset: {}, clientWidth: 390, clientHeight: 900, style: { setProperty() {}, removeProperty() {} } },
     getElementById: control, querySelector: () => ({ content: queryToken }),
-    createElement: () => new Control(), createElementNS: () => new Control() })
+    createElement: createControl, createElementNS: createControl })
+  function createControl() {
+    return Object.assign(new Control(), { onFocus(node: Control) { document.activeElement = node } })
+  }
   function control(id: string) {
-    if (!controls.has(id)) controls.set(id, Object.assign(new Control(), { id, onFocus(node: Control) { document.activeElement = node } }))
+    if (!controls.has(id)) controls.set(id, Object.assign(createControl(), { id }))
     return controls.get(id)!
   }
   return { control, document }
@@ -109,6 +112,76 @@ function dashboardHarness(search = '', embedded = false) {
 }
 
 describe('dashboard page', () => {
+  test('reports the history start and keeps native zero cache counts and prices visible', async () => {
+    const ui = dashboardHarness()
+    const nativeTotals = { ...totals, cacheUnknownCalls: 0 }
+    const remoteTotals = { ...nativeTotals, cacheRead: 0, cacheWrite: 0 }
+    const remote = { ...windows, coverage: { from: middle, to: range.to }, totals: remoteTotals,
+      models: [{ model: '', totals: remoteTotals }, { model: 'remote-only', totals: remoteTotals }] }
+    await ui.reply(0, { range, sources: [{ ...local, totals: nativeTotals, models: [{ model: '', totals: nativeTotals }] }, remote] })
+    const cacheFields = () => ui.control('model-rows').children.map(model => model.children[5].children[2].children[1].textContent)
+    const [centerCard, remoteCard] = ui.sourceCards()
+    expect(centerCard.children).toHaveLength(5)
+    expect(remoteCard.children[5].textContent).toBe('中心最早记录 11月27日 09:00:00')
+    expect(remoteCard.getAttribute('aria-describedby')).toContain(`source-coverage-${windows.id}`)
+    expect(cacheFields()).toEqual(['0', '0'])
+    expect(ui.control('cache-note').textContent).toBe('缓存写入 3')
+    ui.change('source', 'local')
+    expect(cacheFields()).toEqual(['0'])
+    expect(ui.control('cache-note').textContent).toBe('缓存写入 3')
+    ui.change('source', windows.id)
+    expect(cacheFields()).toEqual(['0', '0'])
+    ui.click('view-details')
+    await ui.reply(1, { rows: [
+      { ...row, cacheUnknown: false, cacheRead: 0, cost: 0 },
+      { ...row, cacheUnknown: false, cacheRead: 11, cost: 0 },
+    ], nextPage: null })
+    const [zeroCache, reportedCache] = ui.control('detail-rows').children
+    expect(zeroCache.children[5].children.map(child => child.textContent)).toEqual(['0 / 0'])
+    expect(reportedCache.children[5].children.map(child => child.textContent)).toEqual(['11 / 0'])
+    expect(zeroCache.children[7].textContent).toBe('$0.000')
+    ui.click('refresh')
+    await ui.reply(2, { range, sources: [{ ...remote, coverage: { from: range.from, to: range.to } }] })
+    expect(ui.sourceCards()[0].children).toHaveLength(5)
+  })
+
+  test('draws the weekly heatmap, switches units and scopes existing data without refetching', async () => {
+    const ui = dashboardHarness()
+    const localUsage = { ...local, heatmap: [{ slot: 15, tokens: 900, calls: 1 }, { slot: 16, tokens: 100, calls: 10 }] }
+    const remoteUsage = { ...windows, heatmap: [{ slot: 15, tokens: 300, calls: 2 }] }
+    await ui.reply(0, { range, sources: [localUsage, remoteUsage] })
+    const rows = ui.control('heatmap-rows').children
+    expect(rows).toHaveLength(7)
+    expect(rows.map(row => row.children.length)).toEqual(Array(7).fill(25))
+    const monday = rows[0].children.slice(1).map(cell => cell.firstElementChild!)
+    expect(ui.control('heatmap-zone').textContent).toBe('Asia/Shanghai')
+    expect(ui.control('heatmap-body').hidden).toBe(false)
+    expect(ui.control('heatmap-point').textContent).toBe('峰值：周一 15:00 · 1,200 Token')
+    expect(monday[15].tabIndex).toBe(0)
+    expect(monday[15].getAttribute('data-level')).toBe('4')
+    expect(monday[16].getAttribute('data-level')).toBe('1')
+    expect(monday[0].getAttribute('data-level')).toBe('0')
+    ui.click('heatmap-calls')
+    expect(ui.control('heatmap-calls').getAttribute('aria-pressed')).toBe('true')
+    expect(ui.control('heatmap-point').textContent).toBe('峰值：周一 16:00 · 10 次')
+    expect(monday[15].tabIndex).toBe(-1)
+    expect(monday[16].tabIndex).toBe(0)
+    monday[16].dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'ArrowLeft' }))
+    expect(ui.document.activeElement).toBe(monday[15])
+    monday[15].dispatchEvent(new Event('focus'))
+    expect(ui.control('heatmap-point').textContent).toBe('周一 15:00 · 3 次')
+    ui.change('source', windows.id)
+    expect(monday[15].getAttribute('aria-label')).toBe('周一 15:00 · 2 次')
+    expect(monday[16].getAttribute('data-level')).toBe('0')
+    ui.click('metric-cost')
+    expect(ui.control('heatmap-calls').getAttribute('aria-pressed')).toBe('true')
+    expect(ui.requests).toHaveLength(1)
+    ui.change('via', 'conversation')
+    await ui.reply(1, { range, sources: [{ ...remoteUsage, heatmap: [] }] })
+    expect(ui.control('heatmap-body').hidden).toBe(true)
+    expect(ui.control('heatmap-empty').textContent).toBe('此时段暂无用量。')
+  })
+
   test('defaults legacy and invalid chart links to bars and keeps the inspected bucket when switching shapes', async () => {
     const ui = dashboardHarness('?chart=invalid&bucket=hour')
     expect(ui.control('chart-bars').getAttribute('aria-pressed')).toBe('true')
@@ -226,7 +299,7 @@ describe('dashboard page', () => {
   test('shows all registered sources with consumption values and exposes exact compact indicators to the keyboard', async () => {
     const ui = dashboardHarness()
     const active = { ...local, totals: { ...totals, input: 1200, output: 34 } }
-    const archived = { ...local, id: '3f0ba490-10ed-4286-8e7a-4b8133ac7544', name: '历史来源', transport: 'legacy', freshness: 'historical' }
+    const archived = { ...local, id: '3f0ba490-10ed-4286-8e7a-4b8133ac7544', name: '离线来源', transport: 'native', freshness: 'offline' }
     const paused = { ...windows, id: '82a264b4-a051-4dde-9fdf-1ffe9f022ebc', name: '另一设备', freshness: 'paused' }
     await ui.reply(0, { range, sources: [archived, waiting, active, paused] })
     const cards = ui.sourceCards()
@@ -320,15 +393,19 @@ describe('dashboard page', () => {
     expect(ui.control('unpriced').textContent).toBe('缺价 2 条')
     const [first] = ui.control('model-rows').children
     expect(first.children[0].textContent).toBe('target')
-    expect(first.children[1].children[0].textContent).toBe('130 Token')
-    first.children[3].dispatchEvent(new Event('click'))
-    expect(first.children[4].hidden).toBe(false)
-    expect(first.children[4].children[0].children[1].textContent).toBe('120 / 10')
+    expect(first.children[1].children[0].style.width).toBe('100%')
+    expect(first.children[2].textContent).toBe('130')
+    expect(first.children[3].textContent).toBe('$0.250+')
+    expect(first.children[3].getAttribute('aria-label')).toBe('$0.250 已计价 · 缺价 1 条')
+    first.children[4].dispatchEvent(new Event('click'))
+    expect(first.children[5].hidden).toBe(false)
+    expect(first.children[5].children[0].children[1].textContent).toBe('120 / 10')
     ui.click('metric-cost')
-    const [mostExpensive, target] = ui.control('model-rows').children
-    expect(mostExpensive.children[0].textContent).toBe('other')
-    expect(mostExpensive.children[2].children[1].textContent).toBe('67%')
-    expect(target.children[4].hidden).toBe(false)
+    const [target, otherModel] = ui.control('model-rows').children
+    expect(target.children[0].textContent).toBe('target')
+    expect(otherModel.children[0].textContent).toBe('other')
+    expect(otherModel.children[3].textContent).toBe('$0.500+')
+    expect(target.children[5].hidden).toBe(false)
     target.children[0].dispatchEvent(new Event('click'))
     expect(ui.control('model').value).toBe('model:target')
     expect(ui.params(1)).toEqual({ from: range.from, to: range.to, via: 'conversation', model: 'target' })
@@ -350,6 +427,43 @@ describe('dashboard page', () => {
     expect(ui.params(2)).not.toHaveProperty('model')
   })
 
+  test('limits the Token-ranked model card to six until expanded and keeps every model available for drilldown', async () => {
+    const ui = dashboardHarness('?sourceId=local&metric=calls')
+    const models = [0, 1, 100, 200, 300, 400, 500, 600].map(input => ({
+      model: `model-${input}`, totals: { ...empty, input, calls: 2, unpriced: input === 0 ? 2 : 1 },
+    }))
+    await ui.reply(0, { range, sources: [{ ...local, models }, { ...windows, models: [{ ...models[0], totals: { ...empty, input: 1000 } }] }] })
+    const list = ui.control('model-rows')
+    const more = ui.control('models-more')
+    expect(list.children.map(model => model.children[0].textContent)).toEqual(['model-600', 'model-500', 'model-400', 'model-300', 'model-200', 'model-100'])
+    expect(list.children[2].children[1].children[0].style.width).toBe(`${100 * 400 / 600}%`)
+    expect(more.textContent).toBe('还有 2 个')
+    expect(more.getAttribute('aria-expanded')).toBe('false')
+    more.focus()
+    ui.click('models-more')
+    const [, zero] = list.children.slice(6)
+    expect(list.children).toHaveLength(8)
+    expect(ui.document.activeElement).toBe(list.children[6].firstElementChild)
+    expect(list.children[6].children[1].children[0].style.width).toBe('1.5%')
+    expect(list.children[6].children[3].textContent).toBe('$0.000+')
+    expect(zero.children[1].children[0].style.width).toBe('0%')
+    expect(zero.children[3].textContent).toBe('—')
+    expect(zero.children[3].getAttribute('aria-label')).toBe('暂无已计价费用 · 缺价 2 条')
+    expect(more.getAttribute('aria-expanded')).toBe('true')
+    more.focus()
+    ui.click('models-more')
+    expect(list.children).toHaveLength(6)
+    expect(ui.document.activeElement).toBe(more)
+    ui.click('view-details')
+    ui.click('model')
+    expect(ui.control('filter-options').children).toHaveLength(9)
+    ui.press('filter-options', 'Escape')
+    ui.click('view-overview')
+    ui.click('models-more')
+    list.children[7].children[0].dispatchEvent(new Event('click'))
+    expect(ui.params(2)).toMatchObject({ from: range.from, to: range.to, sourceId: 'local', model: 'model-0' })
+  })
+
   test('drills down to the unlabelled model and pins paging to the same source, scope and instant range', async () => {
     const ui = dashboardHarness()
     await ui.reply(0, { range, sources: [local, windows] })
@@ -363,7 +477,7 @@ describe('dashboard page', () => {
     const detail = ui.control('detail-rows').children[0]
     expect(detail.children[0].children[0]).toMatchObject({ dateTime: row.t, textContent: '08:00:00', title: '2026/11/27 08:00:00' })
     expect(detail.children[1].textContent).toBe(windows.name)
-    expect(detail.children[3].textContent).toBe('OTLP 会话')
+    expect(detail.children[3].textContent).toBe('本机会话')
     expect(detail.children[5].children[0].textContent).toBe('缓存计数未知')
     expect(detail.children[5].textContent).toBe('— / —')
     expect(detail.children[7]).toMatchObject({ textContent: '—', title: '缺价' })
@@ -384,7 +498,7 @@ describe('dashboard page', () => {
     await ui.reply(5, { rows: [row], nextPage: null })
     const native = ui.control('detail-rows').children[0]
     expect(native.children[3].children[0].textContent).toBe('中间尝试')
-    expect(native.children[7].textContent).toBe('—')
+    expect(native.children[7].textContent).toBe('$0.125')
   })
 
   test('pins a grain change to the visible range, falls back to days and preserves bucket drilldown', async () => {
@@ -432,7 +546,7 @@ describe('dashboard page', () => {
     await ui.reply(0, { range, sources: [local] })
     ui.click('period-custom')
     ui.control('from').value = '2026-02-30T00:00:00Z'
-    ui.control('custom-range').requestSubmit()
+    ui.click('apply-range')
     expect(ui.control('range-error').textContent).toContain('有效起止')
     expect(ui.requests).toHaveLength(1)
     ui.control('from').value = '2024-01-01T08:00:00+08:00'
@@ -527,7 +641,7 @@ describe('dashboard page', () => {
     expect(ui.control('kpi-calls').textContent).toBe('1000')
     expect(ui.control('billed').textContent).toBe('$0.00012')
     ui.control('plot').dispatchEvent(Object.assign(new Event('keydown'), { key: 'Home' }))
-    ui.control('model-rows').children[0].children[3].dispatchEvent(new Event('click'))
+    ui.control('model-rows').children[0].children[4].dispatchEvent(new Event('click'))
     ui.click('bucket-details')
     const sample = { ...row, sourceId: 'local', input: 123_456, cost: 0.00012, durationMs: 1500 }
     await ui.reply(1, { rows: [sample], nextPage: 'cursor' })
@@ -559,7 +673,7 @@ describe('dashboard page', () => {
     expect(ui.control('detail-rows').children[0].children[9]).toMatchObject({ textContent: '1.5 秒', title: '1,500 毫秒' })
     expect(ui.control('current-page').textContent).toBe('第 2 页')
     expect(ui.control('plot').attributes.get('aria-valuenow')).toBe('1')
-    expect(ui.control('model-rows').children[0].children[4].hidden).toBe(false)
+    expect(ui.control('model-rows').children[0].children[5].hidden).toBe(false)
     expect(ui.control('source').value).toBe('local')
     expect(ui.requests).toHaveLength(3)
     ui.click('metric-cost')
@@ -599,7 +713,7 @@ describe('dashboard page', () => {
     expect(ui.control('billed').textContent).toBe('¥110001000.00')
     ui.click('metric-cost')
     expect(ui.sourceCards()[0].children[1].textContent).toBe('¥110001000.00')
-    expect(ui.control('model-rows').children[0].children[1].children[0].textContent).toBe('¥110001000.00')
+    expect(ui.control('model-rows').children[0].children[3].textContent).toBe('¥110001000.00+')
     expect(ui.control('y-axis').children[0].textContent).toBe('¥110001000')
     expect(ui.control('plot').attributes.get('aria-valuetext')).toContain('¥110001000.00 已计价')
     ui.bridge({ event: 'theme', data: { dark: false, lang: 'en' } })
@@ -644,6 +758,8 @@ describe('dashboard page', () => {
 })
 
 describe('diagnostic page', () => {
+  const sourceStatus = readFileSync(new URL('../../ui/sources/onboarding.js', import.meta.url), 'utf8')
+
   function mount(revision: string, fetch: (path: string, init: RequestInit) => Promise<Response>) {
     const { control, document } = documentHarness()
     let active = true
@@ -654,8 +770,10 @@ describe('diagnostic page', () => {
       register(_name: string, value: typeof panel) { panel = value },
     } })
     const timers = new Set<() => void>()
-    runInNewContext(`${options}\n;${diagnostics}`, {
-      document: Object.assign(new EventTarget(), document), window, AbortController, AbortSignal, fetch,
+    runInNewContext(`${options}\n;${sourceStatus}\n;${diagnostics}`, {
+      document: Object.assign(new EventTarget(), document), window, AbortController, AbortSignal,
+      fetch: (path: string, init: RequestInit) => path === '../api/sources'
+        ? Promise.resolve(Response.json({ revision: '11111111-1111-4111-8111-111111111111', sources: [] })) : fetch(path, init),
       setInterval(callback: () => void) { timers.add(callback); return callback },
       clearInterval(callback: () => void) { timers.delete(callback) },
     })
@@ -671,7 +789,7 @@ describe('diagnostic page', () => {
     const revision = '11111111-1111-4111-8111-111111111111'
     let ready = false
     const { control } = mount(revision, async () => Response.json({ schema: 'magpie-usage-hub/status-v1', role: 'center', ready,
-      phase: ready ? 'ready' : 'starting', receiver: 'off', loadedRevision: revision, appliedRevision: ready ? revision : null }))
+      phase: ready ? 'ready' : 'starting', loadedRevision: revision, appliedRevision: ready ? revision : null }))
     await Bun.sleep(0)
     expect(control('notice').textContent).toContain('等待后台采用')
     ready = true

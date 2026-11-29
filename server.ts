@@ -9,7 +9,7 @@ export default {
   server(input: { directory: string }, options: unknown) {
     const saved = isRecord(options) ? options : {}
     const role = isFreshInstallation(saved) || (saved.role === 'center'
-      && (saved.collectionMode === 'otlp' || saved.collectionMode === 'push')) ? 'center' : null
+      && (saved.collectionMode === 'native' || saved.collectionMode === 'otlp' || saved.collectionMode === 'push')) ? 'center' : null
     const diagnostics = createDiagnostics(readConfigRevision(saved.configRevision), role)
     try {
       if (options !== null && options !== undefined && !isRecord(options)) throw new OptionsFailure('invalid_options')

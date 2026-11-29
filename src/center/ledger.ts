@@ -2,16 +2,14 @@ import { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
 import { closeSync, lstatSync, openSync } from 'node:fs'
 import type { Checkpoint, CursorFailure, PageReceipt, PageSubmission, RecoveryReport, UsageRow } from '../sync/protocol.ts'
-import type { OtlpRow } from './otlp.ts'
 
 type CursorPhase = Exclude<Checkpoint['phase'], 'paused'>
-type SourceTransport = 'local' | 'legacy' | 'otlp'
-type SourcePhase = Checkpoint['phase'] | 'historical' | 'waiting' | 'receiving'
 type SourceRow = {
   id: string
   name: string
   enabled: number
-  transport: SourceTransport
+  endpoint: string | null
+  gateway_key: string | null
   phase: CursorPhase
   active_generation: number | null
   write_generation: number
@@ -28,18 +26,17 @@ type SourceRow = {
   gap_to: string | null
 }
 
-type CredentialRow = { source_id: string; digest: string; slot: 'current' | 'pending'; verified: number }
-type SourceDescription = SourceRow & { current_key: number; pending_key: number; pending_verified: number }
 type Gap = { missingRows: number; from: string | null; to: string | null }
+type SyncProgress = { coverage: { from: string; to: string; count: number } | null; stagedRows: number | null }
 
 export type SourceStatus = {
   id: string
   name: string
   enabled: boolean
   isLocal: boolean
-  transport: SourceTransport
+  transport: 'local' | 'native'
   activeGeneration: number | null
-  phase: SourcePhase
+  phase: Checkpoint['phase']
   hasMore: boolean
   lastSeenAt: string | null
   lastSyncedAt: string | null
@@ -47,15 +44,15 @@ export type SourceStatus = {
   recoveryReason: CursorFailure | null
   rebuildAllowed: boolean
   gap: Gap | null
-  credentials: { current: boolean; pending: boolean; pendingVerified: boolean }
+  endpoint: string | null
+  keyConfigured: boolean
 }
 
+export type NativeConnection = { endpoint: string; key: string }
 export type SourceEdit = { revision: string } & (
-  | { action: 'create'; id?: string; name: string; digest: string; enabled: boolean }
-  | { action: 'update'; id: string; name?: string; enabled?: boolean }
-  | { action: 'rotate'; id: string; digest: string }
-  | { action: 'revoke'; id: string; slot: 'current' | 'pending' | 'all' }
-  | { action: 'rebuild'; id: string }
+  | { action: 'create'; id?: string; name: string; connection: NativeConnection; enabled: boolean }
+  | { action: 'update'; id: string; name?: string; enabled?: boolean; connection?: NativeConnection }
+  | { action: 'rebuild' | 'retry'; id: string }
 )
 
 export class CenterFailure extends Error {
@@ -87,14 +84,9 @@ const initialSchema = `
     recovery_reason TEXT,
     missing_rows INTEGER,
     gap_from TEXT,
-    gap_to TEXT
-  ) STRICT;
-  CREATE TABLE credentials (
-    digest TEXT PRIMARY KEY,
-    source_id TEXT NOT NULL REFERENCES sources(id),
-    slot TEXT NOT NULL CHECK (slot IN ('current', 'pending')),
-    verified INTEGER NOT NULL DEFAULT 0,
-    UNIQUE (source_id, slot)
+    gap_to TEXT,
+    endpoint TEXT,
+    gateway_key TEXT
   ) STRICT;
   CREATE TABLE usage_rows (
     source_id TEXT NOT NULL REFERENCES sources(id),
@@ -124,26 +116,38 @@ const initialSchema = `
 
 function initialize(db: Database): string {
   const version = db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version
-  if (version !== 0 && version !== 1 && version !== 2) throw new CenterFailure(503, 'ledger_version_unsupported')
+  if (version !== 0 && version !== 1 && version !== 2 && version !== 3) throw new CenterFailure(503, 'ledger_version_unsupported')
   db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;')
-  db.transaction(() => {
+  return db.transaction(() => {
     if (version === 0) {
       db.exec(initialSchema)
       db.run('INSERT INTO center_meta VALUES (1, ?, ?)', [randomUUID(), randomUUID()])
       db.run('INSERT INTO sources (id, name, enabled, revision) VALUES (?, ?, 1, ?)', ['local', '中心本机', randomUUID()])
     }
-    if (version < 2) {
-      db.exec(`ALTER TABLE sources ADD COLUMN transport TEXT NOT NULL DEFAULT 'legacy'
-        CHECK (transport IN ('local', 'legacy', 'otlp'));
-        UPDATE sources SET transport = 'local' WHERE id = 'local';
-        PRAGMA user_version = 2;`)
+    const meta = db.query<{ id: string }, []>('SELECT id FROM center_meta WHERE singleton = 1').get()
+    if (!meta || !db.query("SELECT id FROM sources WHERE id = 'local'").get()) throw new CenterFailure(503, 'ledger_invalid')
+    if (version === 1 || version === 2) {
+      const retired = version === 1 ? "id <> 'local'" : "transport IN ('otlp', 'legacy') AND id <> 'local'"
+      if (db.query(`SELECT id FROM sources WHERE id <> 'local' AND NOT (${retired})`).get()) {
+        throw new CenterFailure(503, 'ledger_invalid')
+      }
+      const counts = db.query<{ sources: number; rows: number }, []>(`
+        SELECT (SELECT count(*) FROM sources WHERE ${retired}) AS sources,
+          (SELECT count(*) FROM usage_rows WHERE source_id IN (SELECT id FROM sources WHERE ${retired})) AS rows
+      `).get()
+      if (!counts) throw new CenterFailure(503, 'ledger_invalid')
+      const rows = db.run(`DELETE FROM usage_rows WHERE source_id IN (SELECT id FROM sources WHERE ${retired})`)
+      db.exec('DROP TABLE credentials')
+      const sources = db.run(`DELETE FROM sources WHERE ${retired}`)
+      if (rows.changes !== counts.rows || sources.changes !== counts.sources) throw new CenterFailure(503, 'ledger_invalid')
+      if (version === 2) db.exec('ALTER TABLE sources DROP COLUMN transport')
+      db.exec('ALTER TABLE sources ADD COLUMN endpoint TEXT; ALTER TABLE sources ADD COLUMN gateway_key TEXT;')
     }
+    if (version !== 3) db.exec('CREATE UNIQUE INDEX source_by_endpoint ON sources (endpoint); PRAGMA user_version = 3;')
     db.run('UPDATE center_meta SET manage_revision = ? WHERE singleton = 1', [randomUUID()])
     db.run('UPDATE sources SET revision = ?', [randomUUID()])
-  })()
-  const meta = db.query<{ id: string }, []>('SELECT id FROM center_meta WHERE singleton = 1').get()
-  if (!meta) throw new CenterFailure(503, 'ledger_invalid')
-  return meta.id
+    return meta.id
+  }).immediate()
 }
 
 function protectFile(path: string): void {
@@ -158,38 +162,24 @@ function protectFile(path: string): void {
   }
 }
 
-function sourcePhase(source: SourceRow): SourcePhase {
-  if (source.transport === 'legacy') return 'historical'
-  if (!source.enabled) return 'paused'
-  if (source.transport === 'otlp') return source.active_generation === null ? 'waiting' : 'receiving'
-  return source.phase
-}
-
-function describe(source: SourceDescription): SourceStatus {
+function describe(source: SourceRow): SourceStatus {
   return {
-    id: source.id, name: source.name, enabled: Boolean(source.enabled), isLocal: source.transport === 'local',
-    transport: source.transport, activeGeneration: source.active_generation, phase: sourcePhase(source),
-    hasMore: source.transport === 'local' && Boolean(source.has_more),
+    id: source.id, name: source.name, enabled: Boolean(source.enabled), isLocal: source.id === 'local',
+    transport: source.id === 'local' ? 'local' : 'native', activeGeneration: source.active_generation,
+    phase: source.enabled ? source.phase : 'paused', hasMore: Boolean(source.has_more),
     lastSeenAt: source.last_seen_at, lastSyncedAt: source.last_synced_at, lastPageAt: source.last_page_at,
     recoveryReason: source.recovery_reason,
-    rebuildAllowed: source.transport === 'local' && source.phase === 'recovery_required' && source.recovery_reason !== null,
+    rebuildAllowed: source.id !== 'local' || source.phase === 'recovery_required',
     gap: source.missing_rows === null ? null : { missingRows: source.missing_rows, from: source.gap_from, to: source.gap_to },
-    credentials: { current: Boolean(source.current_key), pending: Boolean(source.pending_key),
-      pendingVerified: Boolean(source.pending_verified) },
+    endpoint: source.endpoint, keyConfigured: source.gateway_key !== null,
   }
 }
 
 function centerStore(db: Database, centerId: string) {
   const getSource = db.query<SourceRow, [string]>('SELECT * FROM sources WHERE id = ?')
-  const getCredential = db.query<CredentialRow, [string]>('SELECT * FROM credentials WHERE digest = ?')
-  const getSourceCredentials = db.query<CredentialRow, [string]>('SELECT * FROM credentials WHERE source_id = ?')
-  const allSources = db.query<SourceDescription, []>(`
-    SELECT sources.*, current.digest IS NOT NULL AS current_key,
-      pending.digest IS NOT NULL AS pending_key, coalesce(pending.verified, 0) AS pending_verified
-    FROM sources
-    LEFT JOIN credentials AS current ON current.source_id = sources.id AND current.slot = 'current'
-    LEFT JOIN credentials AS pending ON pending.source_id = sources.id AND pending.slot = 'pending'
-    ORDER BY sources.id <> 'local', sources.name COLLATE NOCASE, sources.id
+  const cachedProgress = new Map<string, { revision: string; value: SyncProgress }>()
+  const allSources = db.query<SourceRow, []>(`
+    SELECT * FROM sources ORDER BY id <> 'local', name COLLATE NOCASE, id
   `)
   const upsert = db.query(`
     INSERT INTO usage_rows (source_id, generation, row_key, seq, t, time_ms, via, model, handed_on,
@@ -211,58 +201,27 @@ function centerStore(db: Database, centerId: string) {
     return record
   }
 
-  function checkedOtlpSource(digest: string, expectedSourceId?: string) {
-    const credential = getCredential.get(digest)
-    if (!credential) throw new CenterFailure(401, 'report_key_invalid')
-    if (expectedSourceId !== undefined && credential.source_id !== expectedSourceId) {
-      throw new CenterFailure(403, 'source_mismatch')
-    }
-    const record = source(credential.source_id)
-    if (record.transport !== 'otlp') throw new CenterFailure(403, 'source_transport_inactive')
-    if (!record.enabled) throw new CenterFailure(403, 'source_paused')
-    return { credential, record }
-  }
-
-  function cursorSource(sourceId: string): SourceRow {
-    const record = source(sourceId)
-    if (record.transport !== 'local') throw new CenterFailure(403, 'source_transport_inactive')
-    return record
-  }
-
   function checkpoint(sourceId: string): Checkpoint {
-    const record = cursorSource(sourceId)
+    const record = source(sourceId)
     return { centerId, sourceId, revision: record.revision, cursor: record.cursor,
       phase: record.enabled ? record.phase : 'paused', hasMore: Boolean(record.has_more), lastSyncedAt: record.last_synced_at }
   }
 
-  function storeUsage(sourceId: string, generation: number, row: UsageRow | OtlpRow, seq: number, now: string) {
-    return upsert.run(sourceId, generation, row.rowKey, seq, row.t, Date.parse(row.t), row.via, row.model,
+  function storeUsage(sourceId: string, generation: number, row: UsageRow, now: string) {
+    return upsert.run(sourceId, generation, row.rowKey, row.seq, row.t, Date.parse(row.t), row.via, row.model,
       Number(row.handedOn), row.input, row.output, row.cacheRead, row.cacheWrite, row.reasoning,
       Number(row.cacheUnknown), row.cost, row.status, row.durationMs, now).changes
   }
 
-  const commitOtlp = db.transaction((digest: string, rows: readonly OtlpRow[], expectedSourceId?: string): void => {
-    const { credential, record } = checkedOtlpSource(digest, expectedSourceId)
-    if (rows.length === 0) return
-    const generation = record.active_generation ?? record.write_generation
-    const now = new Date().toISOString()
-    for (const row of rows) storeUsage(record.id, generation, row, 0, now)
-    db.run('UPDATE sources SET active_generation = ?, last_seen_at = ?, last_page_at = ? WHERE id = ?',
-      [generation, now, now, record.id])
-    if (credential.slot === 'pending' && !credential.verified) {
-      db.run('UPDATE credentials SET verified = 1 WHERE digest = ?', [digest])
-    }
-  }).immediate
-
   function writableSource(sourceId: string, revision: string): SourceRow {
-    const record = cursorSource(sourceId)
+    const record = source(sourceId)
     if (!record.enabled) throw new CenterFailure(403, 'source_paused')
     if (record.revision !== revision) throw new CenterFailure(409, 'checkpoint_conflict')
     if (record.phase === 'recovery_required') throw new CenterFailure(409, 'source_recovery_required')
     return record
   }
 
-  function beginRebuild(record: SourceRow, reason: CursorFailure): void {
+  function beginRebuild(record: SourceRow, reason: CursorFailure | null): void {
     if (record.write_generation !== record.active_generation) {
       db.run('DELETE FROM usage_rows WHERE source_id = ? AND generation = ?', [record.id, record.write_generation])
     }
@@ -298,7 +257,7 @@ function centerStore(db: Database, centerId: string) {
     const now = new Date().toISOString()
     let upserted = 0
     let removed = 0
-    for (const row of upserts) upserted += storeUsage(sourceId, generation, row, row.seq, now)
+    for (const row of upserts) upserted += storeUsage(sourceId, generation, row, now)
     for (const row of removals) removed += remove.run(sourceId, generation, row.rowKey, row.seq).changes
     const publish = !hasMore && record.phase !== 'sync'
     const gap = publish && record.phase === 'rebuilding'
@@ -330,6 +289,35 @@ function centerStore(db: Database, centerId: string) {
     return allSources.all().map(describe)
   }
 
+  function getConnection(sourceId: string): NativeConnection {
+    const { endpoint, gateway_key: key } = source(sourceId)
+    if (!endpoint || !key) throw new CenterFailure(400, 'invalid_source')
+    return { endpoint, key }
+  }
+
+  function readCoverage(sourceId: string, generation: number | null): SyncProgress['coverage'] {
+    if (generation === null) return null
+    const bounds = db.query<{ first: number | null; last: number | null; count: number }, [string, number]>(`
+      SELECT min(time_ms) AS first, max(time_ms) AS last, count(*) AS count
+      FROM usage_rows WHERE source_id = ? AND generation = ?
+    `).get(sourceId, generation)
+    return bounds?.first != null && bounds.last != null ? {
+      from: new Date(bounds.first).toISOString(), to: new Date(bounds.last).toISOString(), count: bounds.count,
+    } : null
+  }
+
+  function readSyncProgress(sourceId: string): SyncProgress {
+    const record = source(sourceId)
+    const cached = cachedProgress.get(sourceId)
+    if (cached?.revision === record.revision) return cached.value
+    const staged = record.write_generation === record.active_generation ? null : db.query<{ count: number }, [string, number]>(`
+      SELECT count(*) AS count FROM usage_rows WHERE source_id = ? AND generation = ?
+    `).get(sourceId, record.write_generation)
+    const value = { coverage: readCoverage(sourceId, record.active_generation), stagedRows: staged?.count ?? null }
+    cachedProgress.set(sourceId, { revision: record.revision, value })
+    return value
+  }
+
   function managementRevision(): string {
     const meta = db.query<{ manage_revision: string }, []>('SELECT manage_revision FROM center_meta WHERE singleton = 1').get()
     if (!meta) throw new CenterFailure(503, 'ledger_invalid')
@@ -340,50 +328,47 @@ function centerStore(db: Database, centerId: string) {
     return { revision: managementRevision(), sources: getSources() }
   }
 
-  function addCredential(sourceId: string, slot: CredentialRow['slot'], digest: string): void {
-    if (getCredential.get(digest)) throw new CenterFailure(409, 'credential_in_use')
-    db.run('INSERT INTO credentials (digest, source_id, slot) VALUES (?, ?, ?)', [digest, sourceId, slot])
+  function assertRevision(revision: string): void {
+    if (revision !== managementRevision()) throw new CenterFailure(409, 'source_revision_conflict')
+  }
+
+  function checkEndpoint(endpoint: string, sourceId: string): void {
+    if (db.query('SELECT id FROM sources WHERE endpoint = ? AND id <> ?').get(endpoint, sourceId)) {
+      throw new CenterFailure(409, 'source_endpoint_in_use')
+    }
   }
 
   const editSource = db.transaction((edit: SourceEdit) => {
-    if (edit.revision !== managementRevision()) throw new CenterFailure(409, 'source_revision_conflict')
+    assertRevision(edit.revision)
     if (edit.action === 'create') {
       const id = edit.id ?? randomUUID()
       if (getSource.get(id)) throw new CenterFailure(409, 'source_id_in_use')
-      db.run("INSERT INTO sources (id, name, enabled, revision, transport) VALUES (?, ?, ?, ?, 'otlp')",
-        [id, edit.name, Number(edit.enabled), randomUUID()])
-      addCredential(id, 'current', edit.digest)
+      checkEndpoint(edit.connection.endpoint, id)
+      db.run('INSERT INTO sources (id, name, enabled, revision, endpoint, gateway_key) VALUES (?, ?, ?, ?, ?, ?)',
+        [id, edit.name, Number(edit.enabled), randomUUID(), edit.connection.endpoint, edit.connection.key])
     } else {
       const record = source(edit.id)
-      if (record.transport === 'legacy') throw new CenterFailure(403, 'source_transport_inactive')
       if (edit.id === 'local' && edit.action !== 'rebuild') throw new CenterFailure(400, 'invalid_source')
       switch (edit.action) {
-        case 'update':
-          db.run('UPDATE sources SET name = ?, enabled = ?, revision = ? WHERE id = ?',
-            [edit.name ?? record.name, Number(edit.enabled ?? record.enabled), randomUUID(), edit.id])
-          break
-        case 'rotate': {
-          const credentials = getSourceCredentials.all(edit.id)
-          if (credentials.some(credential => credential.slot === 'pending')) throw new CenterFailure(409, 'pending_key_exists')
-          addCredential(edit.id, credentials.length > 0 ? 'pending' : 'current', edit.digest)
-          break
-        }
-        case 'revoke': {
-          if (edit.slot === 'all') {
-            db.run('DELETE FROM credentials WHERE source_id = ?', [edit.id])
-            break
+        case 'update': {
+          const { connection } = edit
+          if (connection) checkEndpoint(connection.endpoint, edit.id)
+          db.run('UPDATE sources SET name = ?, enabled = ?, revision = ?, endpoint = ?, gateway_key = ? WHERE id = ?',
+            [edit.name ?? record.name, Number(edit.enabled ?? record.enabled), randomUUID(),
+              connection?.endpoint ?? record.endpoint, connection?.key ?? record.gateway_key, edit.id])
+          if (connection && (connection.endpoint !== record.endpoint || connection.key !== record.gateway_key)) {
+            beginRebuild(record, null)
           }
-          const pending = getSourceCredentials.all(edit.id).find(credential => credential.slot === 'pending')
-          if (edit.slot === 'current' && pending && !pending.verified) throw new CenterFailure(409, 'pending_key_unverified')
-          db.run('DELETE FROM credentials WHERE source_id = ? AND slot = ?', [edit.id, edit.slot])
-          if (edit.slot === 'current' && pending) db.run('UPDATE credentials SET slot = ? WHERE digest = ?', ['current', pending.digest])
           break
         }
         case 'rebuild':
-          if (record.transport !== 'local' || record.phase !== 'recovery_required' || record.recovery_reason === null) {
+          if (record.id === 'local' && record.phase !== 'recovery_required') {
             throw new CenterFailure(409, 'source_rebuild_not_required')
           }
           beginRebuild(record, record.recovery_reason)
+          break
+        case 'retry':
+          if (!record.enabled) throw new CenterFailure(409, 'source_paused')
           break
       }
     }
@@ -392,8 +377,7 @@ function centerStore(db: Database, centerId: string) {
   })
 
   return {
-    db, authenticateOtlp: (digest: string) => checkedOtlpSource(digest).record.id, commitOtlp,
-    checkpoint, commit, recover, getSources, managementSnapshot, editSource,
+    db, checkpoint, commit, recover, getSources, getConnection, readSyncProgress, managementSnapshot, editSource, assertRevision,
   }
 }
 

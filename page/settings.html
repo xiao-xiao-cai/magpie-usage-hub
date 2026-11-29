@@ -29,9 +29,9 @@
       <div id="settings-recovery" hidden>
         <ul id="options-difference" class="difference" hidden></ul>
         <div class="config-actions">
-          <button id="retry-save" type="button" hidden>重试保存</button>
-          <button id="reload-options" type="button" hidden>重新读取</button>
-          <button id="rebase-options" type="button" hidden>载入最新设置并保留草稿</button>
+          <button id="retry-save" class="primary" type="button" hidden>重试保存</button>
+          <button id="reload-options" class="quiet" type="button" hidden>重新读取</button>
+          <button id="rebase-options" class="quiet" type="button" hidden>载入最新设置并保留草稿</button>
         </div>
       </div>
       <form id="settings-form" novalidate>
@@ -40,7 +40,7 @@
             <div class="panel config-card">
               <p id="settings-message" class="config-card-body feedback status-text" role="status" data-tone="pending">正在读取设置…</p>
               <div class="config-row">
-                <span id="enabled-label">中心本机采集与用量看板</span>
+                <span id="enabled-label">用量同步与看板</span>
                 <div class="segmented config-switch" role="radiogroup" aria-labelledby="enabled-label">
                   <label><input id="enabled-off" class="sr-only" type="radio" name="enabled" checked><span>关闭</span></label>
                   <label><input id="enabled" class="sr-only" type="radio" name="enabled"><span>开启</span></label>
@@ -51,33 +51,16 @@
                 <input id="centerGatewayUrl" type="url" placeholder="http://127.0.0.1:3425" autocomplete="off" spellcheck="false" aria-describedby="gateway-hint">
               </div>
               <div class="form-field config-row">
-                <label for="requestTimeoutSec">本机网关请求超时（秒）</label>
+                <label for="requestTimeoutSec">网关请求超时（秒）</label>
                 <input id="requestTimeoutSec" type="number" min="1" max="120" step="1" value="30" required>
               </div>
             </div>
           </section>
-          <section class="config-group" aria-labelledby="receiver-heading">
-            <header class="config-group-head"><h2 id="receiver-heading" class="config-group-title">远端接收</h2></header>
-            <div class="panel config-card">
-              <div class="config-row">
-                <span id="receiverEnabled-label">接收其他来源的 OTLP 上报</span>
-                <div class="segmented config-switch" role="radiogroup" aria-labelledby="receiverEnabled-label">
-                  <label><input id="receiverEnabled-off" class="sr-only" type="radio" name="receiverEnabled" checked><span>关闭</span></label>
-                  <label><input id="receiverEnabled" class="sr-only" type="radio" name="receiverEnabled"><span>开启</span></label>
-                </div>
-              </div>
-              <div class="form-field config-row">
-                <div><label for="ingestHost">中心监听地址</label><small id="ingest-hint">默认监听回环。Docker 发布的接收端口应绑定宿主的 WireGuard 地址。</small></div>
-                <input id="ingestHost" class="config-input-short" type="text" placeholder="127.0.0.1" autocomplete="off" spellcheck="false" aria-describedby="ingest-hint">
-              </div>
-              <div class="form-field config-row">
-                <label for="ingestPort">OTLP 接收端口</label>
-                <input id="ingestPort" type="number" min="1" max="65535" step="1" value="3494">
-              </div>
-              <div class="form-field config-row">
-                <div><label for="publicEndpoint">设备可访问的接收地址</label><small id="endpoint-hint">填写来源设备使用的基础地址，供接入指引显示。</small></div>
-                <input id="publicEndpoint" type="url" placeholder="http://192.0.2.2:3494" autocomplete="off" spellcheck="false" aria-describedby="endpoint-hint">
-              </div>
+          <section class="config-group" aria-labelledby="remote-heading">
+            <header class="config-group-head"><h2 id="remote-heading" class="config-group-title">远端来源</h2></header>
+            <div class="panel config-card form-field config-row">
+              <div><label for="sourceAllowedCidrs">允许采集的私网范围</label><small id="source-range-hint">填写远端来源所在的 CIDR 网段或单台设备范围，用逗号或空格分隔。留空时仅采集中心本机。</small></div>
+              <input id="sourceAllowedCidrs" type="text" maxlength="2048" placeholder="10.0.0.5/32, fd00::5/128" autocomplete="off" spellcheck="false" aria-describedby="source-range-hint">
             </div>
           </section>
           <section class="config-group" aria-labelledby="display-heading">

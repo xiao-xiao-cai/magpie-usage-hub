@@ -73,6 +73,11 @@ export function createCalendar(timeZone: string) {
       }
       return intervals
     },
+    weekHour(instant: number) {
+      const local = new Date(wallTime(instant))
+      const weekday = (local.getUTCDay() + 6) % 7
+      return { slot: weekday * 24 + local.getUTCHours(), end: nextBoundary(formatter, instant, 'hour') }
+    },
     format(instant: number): string {
       const offset = offsetAt(formatter, instant)
       if (offset === 0 || offset % minuteMs !== 0) return new Date(instant).toISOString()

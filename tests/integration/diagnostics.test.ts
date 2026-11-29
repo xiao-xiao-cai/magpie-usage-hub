@@ -20,7 +20,7 @@ test('loopback status only reports migration and ready diagnostics and rejects f
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect(await response.json()).toEqual({
       schema: 'magpie-usage-hub/status-v1', loadedRevision: revision, appliedRevision: null,
-      phase: 'migration_required', role: null, syncPhase: null, ready: false, receiver: 'off', hasMore: false,
+      phase: 'migration_required', role: null, syncPhase: null, ready: false, hasMore: false,
       collectorPhase: null, collectorFailure: null, collectorRetryAt: null,
       failure: null, lastAttemptAt: null, retryAt: null, lastPageAt: null, lastSyncedAt: null,
     })

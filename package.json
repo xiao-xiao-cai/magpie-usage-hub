@@ -1,7 +1,7 @@
 {
   "name": "magpie-usage-hub",
   "version": "0.7.0",
-  "description": "Receive native Magpie OTLP usage and query request history in a central dashboard.",
+  "description": "Sync native Magpie usage across devices and query request history in a central dashboard.",
   "keywords": ["magpie-page"],
   "repository": {
     "type": "git",
@@ -20,8 +20,8 @@
   "magpie": {
     "name": "Magpie Usage Hub",
     "summary": {
-      "en": "Receive native Magpie OTLP usage and query history by source and time range.",
-      "zh": "接收 Magpie 原生 OTLP 用量，按来源和时段查询历史明细。"
+      "en": "Sync native Magpie usage and query history by source and time range.",
+      "zh": "同步 Magpie 原生用量，按来源和时段查询历史明细。"
     },
     "page": {
       "title": "Magpie Usage Hub",

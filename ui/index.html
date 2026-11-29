@@ -5,7 +5,6 @@
         <div id="status" hidden>
           <dl class="config-rows">
             <div class="config-row"><dt>运行状态</dt><dd id="phase" class="status-text"></dd></div>
-            <div class="config-row"><dt>远端接收</dt><dd id="receiver" class="status-text"></dd></div>
             <div class="config-row" id="retry-row" hidden><dt>下次重试</dt><dd id="retry"></dd></div>
           </dl>
           <details class="diagnostic-details">
@@ -18,6 +17,11 @@
           </details>
         </div>
       </div>
+    </section>
+    <section id="source-diagnostics" class="config-group" aria-labelledby="source-diagnostics-title" hidden>
+      <header class="config-group-head"><h2 id="source-diagnostics-title" class="config-group-title">远端来源同步</h2></header>
+      <p id="source-diagnostics-notice" class="status-text" role="status"></p>
+      <div id="source-diagnostics-list"></div>
     </section>
     <section id="collector" class="config-group" aria-labelledby="collector-heading" hidden>
       <header class="config-group-head"><h2 id="collector-heading" class="config-group-title">中心本机采集</h2></header>

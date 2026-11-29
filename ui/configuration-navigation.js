@@ -52,7 +52,6 @@
     if (next.revision) revision = next.revision
     current = next
     for (const view of panels.keys()) document.getElementById(`config-${view}`).hidden = view !== next.view
-    document.getElementById('source-toolbar').hidden = next.view !== 'sources'
     updateLinks()
     panels.get(next.view)?.enter(next)
     if (moveFocus) links.find(link => link.dataset.configView === next.view)?.focus({ preventScroll: true })

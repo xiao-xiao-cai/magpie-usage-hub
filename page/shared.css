@@ -17,6 +17,8 @@
   --control-fg: #63636b;
   --green: var(--magpie-green, #189a58);
   --red: var(--magpie-red, #d64545);
+  --danger-fill: #c73535;
+  --danger-fg: #fff;
   --amber: var(--magpie-amber, #b45309);
   --code: var(--magpie-code, "Cascadia Mono", Consolas, ui-monospace, monospace);
   --ease-out: cubic-bezier(.23, 1, .32, 1);
@@ -46,6 +48,8 @@
   --control-fg: #a1a1aa;
   --green: var(--magpie-green, #6fd99b);
   --red: var(--magpie-red, #f28b82);
+  --danger-fill: var(--red);
+  --danger-fg: #14142a;
   --amber: var(--magpie-amber, #f2b544);
 }
 
@@ -69,6 +73,8 @@
     --control-fg: #a1a1aa;
     --green: var(--magpie-green, #6fd99b);
     --red: var(--magpie-red, #f28b82);
+    --danger-fill: var(--red);
+    --danger-fg: #14142a;
     --amber: var(--magpie-amber, #f2b544);
   }
 }
@@ -137,14 +143,21 @@ a:hover { text-decoration: underline; }
   font-size: 12px;
   white-space: nowrap;
 }
-.quiet:hover { background: var(--pill); color: var(--fg); text-decoration: none; }
+.quiet:hover:not(:disabled) { background: var(--pill); color: var(--fg); text-decoration: none; }
 .config-nav > .quiet, .config-group-title { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
 .config-nav > .quiet { min-height: 22px; padding-block: 0; }
 .config-nav > :nth-child(1 of :not([hidden])) { padding-inline-start: 2px; }
 .config-nav > a.quiet:hover { background: transparent; color: var(--fg-2); }
 .config-nav > [aria-current="page"] { background: var(--pill); color: var(--fg); }
-.primary { color: var(--accent-fg); background: var(--accent); border-color: transparent; font-weight: 600; }
-.primary:hover:enabled { color: var(--accent-fg); background: var(--accent); border-color: var(--fg-2); }
+.primary { --action-fill: var(--accent); --action-fg: var(--accent-fg); }
+.danger-fill { --action-fill: var(--danger-fill); --action-fg: var(--danger-fg); }
+:is(.primary, .danger-fill), :is(.primary, .danger-fill):hover:enabled {
+  color: var(--action-fg);
+  background: var(--action-fill);
+  border: 0;
+  font-weight: 600;
+}
+:is(.primary, .danger-fill):hover:enabled { filter: brightness(1.08); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .segmented > :is(a, button, span) {

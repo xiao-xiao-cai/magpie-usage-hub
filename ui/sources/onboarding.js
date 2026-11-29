@@ -1,307 +1,168 @@
-function createReceiverWizard(element, update, renewManagement, config, fragment) {
-  const options = usageHubOptions
-  const host = window.usageHubHost
-  const notice = element('receiver-notice')
-  const inputs = { ingestHost: element('receiver-host'), ingestPort: element('receiver-port'), publicEndpoint: element('receiver-endpoint') }
-  let session, state, sourceId, active = false, working = false, completed = false, retryBind = false
-  let registering = false
-  let showFields = false, restoredConflict = false
-  let draftFields = new Set()
-  let draftRevision = ''
-  let checkingReceipt = false
+const usageHubSources = (() => {
+  const recoveryText = new Map([
+    ['cursor_expired', '原生游标已过期'], ['cursor_reset', '原生游标已重置'],
+    ['cursor_filter_changed', '原生读取范围已变更'], ['cursor_invalid', '原生游标无效'],
+  ])
+  const failures = new Map([
+    ['invalid_source', '请核对来源设置。'],
+    ['source_endpoint_invalid', '请核对私网网关根地址及中心设置中的允许范围。'],
+    ['source_endpoint_in_use', '该网关地址已登记，请核对来源列表。'],
+    ['source_key_invalid', '网关密钥无效。请核对来源设备中启用的只读密钥。'],
+    ['unauthorized', '网关密钥无效。请核对来源设备中启用的只读密钥。'],
+    ['scope_limited', '网关密钥的读取范围受限。请使用无预算、模型或账号限制的只读密钥。'],
+    ['key_not_read_only', '请在来源 Magpie 中将专用网关密钥设为只读。'],
+    ['forbidden', '来源网关拒绝访问。请核对局域网共享、允许的地址和密钥权限。'],
+    ['unavailable', '无法连接来源网关。请核对设备是否在线、网络、网关监听和防火墙。'],
+    ['connection_refused', '来源网关拒绝了连接。请核对来源的网关监听和防火墙。'],
+    ['network_unreachable', '到来源网关的网络不可达。请核对私网路由和隧道状态。'],
+    ['timeout', '连接来源网关超时。请核对设备是否在线、网络和防火墙。'],
+    ['tls_failed', '无法验证来源网关的 TLS 证书。请核对地址、证书和信任链。'],
+    ['redirect', '来源网关返回重定向。请填写可直接访问的网关根地址。'],
+    ['rate_limited', '来源网关限制了请求频率，可稍后重试。'],
+    ['source_error', '来源服务响应异常。请核对来源 Magpie 的运行状态。'],
+    ['incompatible_response', '来源网关的用量接口或游标响应不兼容。请核对 Magpie 版本。'],
+    ['response_too_large', '来源网关响应超过读取上限，请核对 Magpie 版本。'],
+    ['ledger_write_failed', '中心入库失败。请核对中心状态目录及写入权限。'],
+    ['checkpoint_conflict', '同步进度已变化。中心会从已确认的位置重试。'],
+    ['source_paused', '该来源已暂停，请先启用此来源。'],
+    ['source_recovery_required', '请核对来源并确认同源重建。'],
+    ['source_request_cancelled', '本次连接验证已取消，可重试。'],
+    ['source_rebuild_not_required', '来源的重建状态已变化。请刷新后核对。'],
+    ['source_save_failed', '来源设置保存失败，可重试。'],
+    ['source_management_unavailable', '来源管理暂不可用，请稍后重试。'],
+  ])
+  const clock = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'medium' })
+  const count = new Intl.NumberFormat('zh-CN')
 
-  function resume() {
-    const params = new URLSearchParams(options.receiverFragment(config.sourceHash()).slice(1))
-    const id = options.revision(params.get('add'))
-    return { open: params.has('add'), id, params }
+  function formatTime(value) {
+    const time = typeof value === 'string' ? Date.parse(value) : NaN
+    return Number.isFinite(time) ? clock.format(time) : ''
   }
 
-  function remember(id) {
-    sourceId = id
-    const params = new URLSearchParams({ add: id })
-    for (const [key, param] of Object.entries({ ingestHost: 'ip', ingestPort: 'port', publicEndpoint: 'endpoint' })) {
-      if (draftFields.has(key)) params.set(param, inputs[key].value.trim())
-    }
-    if (draftRevision) params.set('revision', draftRevision)
-    if (registering) params.set('stage', 'register')
-    else if (completed) params.set('stage', checkingReceipt ? 'receipt' : 'windows')
-    if (retryBind) params.set('retry', 'bind')
-    fragment(options.receiverFragment(`#${params}`))
+  function failureMessage(code) { return failures.get(code) }
+
+  function sourceStatus(source) {
+    if (!source.enabled || source.phase === 'paused') return { text: '已暂停' }
+    if (source.phase === 'recovery_required') return { text: '待确认重建', tone: 'pending' }
+    if (source.syncError) return source.syncing ? { text: '正在重试', tone: 'pending' }
+      : { text: source.nextAttemptAt ? '等待重试' : '同步异常', tone: 'error' }
+    if (source.phase === 'rebuilding') return { text: '重建中', tone: 'pending' }
+    if (source.phase === 'backfill' && (source.lastAttemptAt || source.lastPageAt)) return { text: '正在补齐历史', tone: 'pending' }
+    if (source.phase === 'backfill' || !source.lastSeenAt && !source.lastSyncedAt) return { text: '等待首次同步', tone: 'pending' }
+    if (source.hasMore) return { text: '正在追赶', tone: 'pending' }
+    if (source.syncing) return { text: '正在检查新用量', tone: 'pending' }
+    return { text: '已同步', tone: 'success' }
   }
 
-  function applyDefaults(saved) {
-    const view = options.settingsView(saved)
-    for (const key of Object.keys(inputs)) {
-      if (!draftFields.has(key)) inputs[key].value = key === 'ingestHost' && !view.receiverEnabled && !saved.ingestHost ? '' : view[key]
+  function coverageLabel(source) {
+    const { coverage } = source
+    if (!Number.isSafeInteger(coverage?.count) || coverage.count < 0) {
+      return source.lastSyncedAt && source.phase === 'sync' ? '当前可读范围无记录' : '暂无已发布记录'
     }
+    if (coverage.count === 0) return '当前可读范围无记录'
+    const from = formatTime(coverage.from)
+    const to = formatTime(coverage.to)
+    return `${count.format(coverage.count)} 条${from && to ? ` · ${from} 至 ${to}` : ''}`
   }
 
-  function open(id = '', restored, pendingRegistration = false) {
-    active = true
-    completed = false
-    checkingReceipt = false
-    retryBind = Boolean(id && restored?.get('retry') === 'bind')
-    showFields = false
-    restoredConflict = false
-    sourceId = id
-    registering = pendingRegistration
-    state = undefined
-    draftFields = new Set()
-    draftRevision = restored?.get('revision') ?? ''
-    for (const [key, param] of Object.entries({ ingestHost: 'ip', ingestPort: 'port', publicEndpoint: 'endpoint' })) {
-      inputs[key].value = ''
-      if (id && restored?.has(param)) {
-        inputs[key].value = restored.get(param)
-        draftFields.add(key)
-      }
+  function textElement(tag, text, className = '') {
+    const element = document.createElement(tag)
+    element.className = className
+    element.textContent = text
+    return element
+  }
+
+  function syncIndicator(source) {
+    const { text, tone } = sourceStatus(source)
+    const indicator = textElement('span', '', 'source-sync-indicator')
+    const label = textElement('span', text, 'status-text')
+    if (tone) label.setAttribute('data-tone', tone)
+    const track = textElement('span', '', 'source-sync-track')
+    const active = tone === 'pending' && source.phase !== 'recovery_required'
+      && (source.syncing || source.hasMore || source.phase === 'rebuilding')
+    indicator.dataset.progress = active ? 'active' : tone === 'success' ? 'done' : tone === 'error' ? 'error' : 'waiting'
+    indicator.append(label, track)
+    const hasStagedRows = Number.isSafeInteger(source.stagedRows) && source.stagedRows >= 0
+    if (hasStagedRows) {
+      indicator.append(textElement('span', `已读取 ${count.format(source.stagedRows)} 条`, 'source-sync-count'))
+    } else if (source.coverage?.count > 0 && Number.isSafeInteger(source.coverage.count)) {
+      indicator.append(textElement('span', `已发布 ${count.format(source.coverage.count)} 条`, 'source-sync-count'))
     }
-    if (!restored) fragment(id ? `#add=${encodeURIComponent(id)}` : '#add')
-    notice.textContent = ''
-    notice.removeAttribute('data-tone')
-    element('copy-notice').textContent = ''
-    const messages = { loading: '正在读取中心接收设置…', writing: '正在保存并读回中心设置…',
-      read_failed: '暂时无法读取中心设置。请重新读取。', preflight_failed: '保存前无法读取最新设置。可重试。',
-      write_failed: '接收设置保存失败。请核对草稿后重试。', readback_failed: '保存结果待确认。请重新读取中心设置。',
-      readback_mismatch: '接收设置的读回值与提交值不同。', conflict: '其他会话已更新中心设置。',
-      rebased: '已载入最新中心设置。请核对接收地址和端口后继续。',
+    const hasTotal = Number.isSafeInteger(source.totalRows) && source.totalRows > 0
+    const percent = tone === 'success' ? 100 : hasStagedRows && hasTotal
+      ? Math.min(99, Math.floor(source.stagedRows / source.totalRows * 100)) : null
+    if (percent === null) track.setAttribute('aria-hidden', 'true')
+    else {
+      const formatted = percent === 100 ? '100%' : `约 ${percent}%`
+      track.className += ' has-value'
+      track.style.setProperty('--sync-percent', `${percent}%`)
+      track.setAttribute('role', 'progressbar')
+      track.setAttribute('aria-label', '同步进度')
+      track.setAttribute('aria-valuenow', String(percent))
+      track.setAttribute('aria-valuetext', formatted)
+      indicator.append(textElement('span', formatted, 'source-sync-percent'))
     }
-    const current = options.createSession({ get: () => host.getOptions(), set: value => host.setOptions(value), submit: config.submitOptions }, next => {
-      if (session !== current) return
-      state = next
-      if (next.saved) applyDefaults(next.saved)
-      notice.textContent = messages[next.result] ?? ''
-      if (['loading', 'writing', 'rebased'].includes(next.result)) notice.setAttribute('data-tone', 'pending')
-      else if (notice.textContent) notice.setAttribute('data-tone', 'error')
-      else notice.removeAttribute('data-tone')
-      if (next.differences?.length) notice.textContent += ` 已变更：${next.differences.join('、')}。请核对后继续。`
-      if (sourceId && !registering && ['write_failed', 'readback_failed', 'conflict', 'readback_mismatch', 'preflight_failed'].includes(next.result)) {
-        notice.textContent = `来源已登记。${notice.textContent}`
-      }
-      const revision = options.revision(next.saved?.configRevision) || 'initial'
-      if (next.result === 'loaded' && restored && draftRevision && draftRevision !== revision) {
-        const currentView = options.settingsView(next.saved)
-        if ([...draftFields].some(key => String(currentView[key]) !== inputs[key].value)) {
-          restoredConflict = true
-          notice.setAttribute('data-tone', 'pending')
-          notice.textContent = '中断期间中心设置已更新。请核对已保存值和接收草稿后继续。'
-        }
-      }
-      if (next.result === 'loaded') restored = undefined
-      if (next.saved && !restoredConflict) draftRevision = revision
-      if (next.result === 'confirmed') draftFields.clear()
-      if (sourceId && ['loaded', 'confirmed', 'rebased'].includes(next.result)) remember(sourceId)
-      update()
+    return indicator
+  }
+
+  function facts(source) {
+    const entries = [['状态', syncIndicator(source)]]
+    if (source.transport === 'native') entries.push(['Magpie 网关', source.endpoint || '暂无'], ['只读密钥', source.keyConfigured ? '已配置' : '未配置'])
+    if (source.lastAttemptAt) entries.push(['最近尝试', formatTime(source.lastAttemptAt) || '暂无'])
+    entries.push(['最近成功读取', formatTime(source.lastSeenAt || source.lastPageAt) || '暂无'],
+      ['最近追平', formatTime(source.lastSyncedAt) || '暂无'], ['已读记录区间', coverageLabel(source)])
+    if (source.syncError) entries.push(['同步异常', failureMessage(source.syncError) ?? '暂时无法同步，可在来源管理重试。', 'error'])
+    if (source.syncError && source.nextAttemptAt) entries.push(['下次重试', formatTime(source.nextAttemptAt) || '暂无'])
+    if (recoveryText.has(source.recoveryReason)) entries.push(['恢复原因', recoveryText.get(source.recoveryReason)])
+    if (source.gap?.missingRows > 0 && Number.isSafeInteger(source.gap.missingRows)) {
+      entries.push(['重建结果', `${count.format(source.gap.missingRows)} 条旧记录在新账本中不再可见`])
+    }
+    return entries.map(([label, value, status]) => {
+      const row = textElement('div', '', 'config-row')
+      const description = textElement('dd', typeof value === 'string' ? value : '', status ? 'status-text' : '')
+      if (typeof value !== 'string') description.append(value)
+      if (status) description.setAttribute('data-tone', status)
+      row.append(textElement('dt', label), description)
+      return row
     })
-    session = current
-    const savedStep = restored?.get('stage')
-    void current.refresh().then(async () => {
-      if (session !== current || state?.result !== 'loaded' || !['windows', 'receipt'].includes(savedStep)) return
-      const view = options.settingsView(state.saved)
-      const revision = options.revision(state.saved.configRevision)
-      const endpoint = options.publicEndpoint(view.publicEndpoint)
-      if (!revision || !endpoint || !view.enabled || !view.receiverEnabled || draftFields.size) return
-      working = true
-      update()
-      try {
-        await confirmListening(revision, endpoint, savedStep === 'receipt')
-      } finally {
-        working = false
-        update()
-      }
-    })
   }
 
-  function close(clearAddress = true) {
-    if (active && clearAddress) fragment('')
-    active = false
-    completed = false
-    sourceId = ''
-    registering = false
-    state = undefined
-    session = undefined
-    notice.textContent = ''
-    element('copy-notice').textContent = ''
-  }
-
-  function validate() {
-    if (!state?.saved) return
-    const endpoint = options.publicEndpoint(inputs.publicEndpoint.value.trim())
-    if (!endpoint) {
-      notice.setAttribute('data-tone', 'error')
-      notice.textContent = '请填写设备可达的 HTTP(S) 基础地址，使用远程主机名或 IP，并移除凭据、查询和片段。'
-      inputs.publicEndpoint.focus()
-      return
-    }
+  function endpointUrl(value) {
+    if (typeof value !== 'string' || !/^https?:\/\/(?:\d{1,3}(?:\.\d{1,3}){3}|\[[\da-f:.]+\])(?::[1-9]\d{0,4})?\/?$/i.test(value)) return ''
     try {
-      const view = options.settingsView(state.saved)
-      const patch = options.settingsPatch({ ...view, enabled: true, receiverEnabled: true, publicEndpoint: endpoint,
-        requestTimeoutSec: Number(view.requestTimeoutSec), ingestHost: inputs.ingestHost.value, ingestPort: inputs.ingestPort.valueAsNumber })
-      return { role: 'center', collectionMode: 'otlp', enabled: true, receiverEnabled: true,
-        ingestHost: patch.ingestHost, ingestPort: patch.ingestPort, publicEndpoint: patch.publicEndpoint }
-    } catch (error) {
-      notice.setAttribute('data-tone', 'error')
-      notice.textContent = error instanceof options.FieldError ? error.message : '请核对中心接收设置。'
-      inputs[error?.field]?.focus()
-    }
+      const url = new URL(value)
+      const originalHost = value.slice(value.indexOf('//') + 2).split(/[/:]/u)[0]
+      return url.hostname.startsWith('[') || originalHost === url.hostname ? url.href : ''
+    } catch { return '' }
   }
 
-  async function verify(revision) {
-    const request = { cache: 'no-store', credentials: 'omit', redirect: 'error' }
-    await config.reconnect(revision)
-    for (let attempt = 0; attempt < 8; attempt++) {
-      if (attempt) await new Promise(resolve => setTimeout(resolve, 650))
-      try {
-        const response = await fetch(config.url('api/status'), { ...request, signal: AbortSignal.timeout(3000) })
-        if (!response.ok) continue
-        const status = await response.json()
-        if (status?.schema !== 'magpie-usage-hub/status-v1' || status.role !== 'center' || status.loadedRevision !== revision) continue
-        if (status.receiver === 'failed') return 'failed'
-        if (status.ready === true && status.receiver === 'listening' && status.appliedRevision === revision) return 'ready'
-      } catch {}
-    }
-    return 'pending'
-  }
-
-  async function confirmListening(revision, endpoint, receipt = false) {
-    notice.setAttribute('data-tone', 'pending')
-    notice.textContent = '来源已登记。正在确认中心已采用设置并监听接收端口…'
-    const result = await verify(revision)
-    retryBind = result === 'failed'
-    if (retryBind) showFields = true
-    completed = result === 'ready'
-    checkingReceipt = completed && receipt
-    remember(sourceId)
-    if (completed) {
-      element('windows-endpoint').textContent = endpoint
-      notice.textContent = ''
-      update()
-      if (config.isActive('sources') && !document.activeElement?.closest?.('#config-nav')) element(checkingReceipt ? 'receipt-title' : 'windows-title').focus()
-    } else {
-      notice.setAttribute('data-tone', retryBind ? 'error' : 'pending')
-      notice.textContent = retryBind ? '来源已登记，中心监听失败。请检查监听 IP 或端口占用，修改后重试。'
-        : '来源已登记，尚未确认中心已采用本次设置并开始监听。可重试或查看运行诊断。'
-    }
-  }
-
-  async function finish(id, patch) {
-    if (working || !session) return
-    working = true
-    registering = false
-    remember(id)
-    update()
-    try {
-      const saved = state.saved
-      const view = options.settingsView(saved)
-      const matches = view.enabled && view.receiverEnabled && view.ingestHost === patch.ingestHost
-        && Number(view.ingestPort) === patch.ingestPort && view.publicEndpoint === patch.publicEndpoint && options.revision(saved.configRevision)
-      if (matches && !retryBind) await session.refresh()
-      else await session.submit(patch)
-      if (!['confirmed', 'loaded'].includes(state.result)) return
-      await confirmListening(state.saved.configRevision, patch.publicEndpoint)
-      if (completed) void renewManagement(state.saved.configRevision)
-    } finally {
-      working = false
-      update()
-    }
-  }
-
-  function render(busy) {
-    const blocked = busy || working || state?.writing || state?.refreshing
-    const view = state?.saved && options.settingsView(state.saved)
-    const latest = state?.latest ? options.settingsView(state.latest) : view
-    const savedEndpoint = view?.receiverEnabled && view.publicEndpoint
-    const difference = restoredConflict || state?.differences
-    const reuse = savedEndpoint && !showFields && !difference && !draftFields.size
-    element('receiver-summary').hidden = !active || completed || !(reuse || difference && latest)
-    element('saved-receiver').textContent = latest
-      ? `已保存设置 · ${latest.ingestHost || '监听 IP 待补充'}（端口 ${latest.ingestPort || '待补充'}） · 设备地址 ${latest.publicEndpoint || '尚未填写'}` : ''
-    element('edit-receiver').hidden = !reuse
-    element('receiver-fields').hidden = !active || completed || Boolean(reuse)
-    element('receiver-fields').disabled = blocked || !state?.saved || state.pending
-    element('windows-settings').hidden = !active || !completed || checkingReceipt
-    element('receipt-settings').hidden = !active || !completed || !checkingReceipt
-    element('onboarding-steps').hidden = !active
-    const current = !completed ? 'register' : checkingReceipt ? 'receipt' : 'windows'
-    for (const step of ['register', 'windows', 'receipt']) element(`step-${step}`).setAttribute('aria-current', step === current ? 'step' : 'false')
-    element('reload-receiver').hidden = !active || !['read_failed', 'readback_failed'].includes(state?.result)
-    element('reload-receiver').disabled = blocked
-    element('review-receiver').hidden = !active || !difference
-    element('review-receiver').disabled = blocked
-  }
-
-  element('go-receipt').addEventListener('click', () => {
-    if (!completed || working) return
-    checkingReceipt = true
-    remember(sourceId)
-    update()
-    element('receipt-title').focus()
-  })
-  element('go-windows').addEventListener('click', () => {
-    if (!completed || working) return
-    checkingReceipt = false
-    remember(sourceId)
-    update()
-    element('windows-title').focus()
-  })
-  element('reload-receiver').addEventListener('click', () => { if (!working) void session?.refresh() })
-  element('review-receiver').addEventListener('click', () => {
-    if (working) return
-    if (restoredConflict) {
-      restoredConflict = false
-      draftRevision = options.revision(state.saved.configRevision) || 'initial'
-      remember(sourceId)
-      notice.textContent = '已读取最新设置。请核对接收草稿后继续。'
-      update()
-    } else session?.adoptLatest()
-  })
-  element('edit-receiver').addEventListener('click', () => {
-    showFields = true
-    update()
-    inputs.ingestHost.focus()
-  })
-  for (const [key, input] of Object.entries(inputs)) input.addEventListener('input', () => {
-    draftFields.add(key)
-    if (active && sourceId) remember(sourceId)
-    update()
-  })
-  for (const [button, target] of [['copy-command', 'token-command'], ['copy-endpoint', 'windows-endpoint'],
-    ['copy-header', 'header-command'], ['copy-settings', 'windows-values']]) {
-    element(button).addEventListener('click', async () => {
-      const content = element(target)
-      try {
-        const value = target === 'windows-values' ? Array.from(content.querySelectorAll('dt'), label =>
-          `${label.textContent}: ${label.nextElementSibling.firstChild.textContent}`).join('\n') : content.textContent
-        await navigator.clipboard.writeText(value)
-      element('copy-notice').setAttribute('data-tone', 'success')
-      element('copy-notice').textContent = '已复制。'
-      } catch {
-        if (target === 'header-command') element('header-guide').open = true
-        const selection = window.getSelection()
-        const range = document.createRange()
-        range.selectNodeContents(content)
-        selection.removeAllRanges()
-        selection.addRange(range)
-      element('copy-notice').removeAttribute('data-tone')
-      element('copy-notice').textContent = '已选中文字，请使用系统复制操作。'
+  function readSnapshot(value) {
+    if (!usageHubOptions.revision(value?.revision) || !Array.isArray(value.sources)) throw new Error('invalid_source_snapshot')
+    for (const source of value.sources) {
+      if ((source?.id !== 'local' && !usageHubOptions.revision(source?.id)) || typeof source.name !== 'string'
+        || typeof source.enabled !== 'boolean' || !['local', 'native'].includes(source.transport)
+        || (source.transport === 'native' && (!endpointUrl(source.endpoint) || typeof source.keyConfigured !== 'boolean'))) {
+        throw new Error('invalid_source_snapshot')
       }
+    }
+    return value
+  }
+
+  async function request(config, body, signal) {
+    const adminToken = document.querySelector('meta[name="usage-admin-token"]')?.content
+    if (!/^[0-9a-f]{64}$/.test(adminToken ?? '')) throw new Error('invalid_admin_token')
+    const headers = { 'X-Magpie-Usage-Admin': adminToken }
+    if (body) headers['Content-Type'] = 'application/json'
+    const response = await fetch(config.url('api/sources'), {
+      headers, method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
+      cache: 'no-store', credentials: 'omit', redirect: 'error',
+      signal: signal ?? AbortSignal.timeout(body ? 125_000 : 10_000),
     })
-  }
-  function beginRegistration() {
-    const id = registering ? sourceId : options.createId()
-    registering = true
-    remember(id)
-    return id
+    const payload = await response.json().catch(() => null)
+    if (!response.ok) throw new Error('source_request_failed', { cause: { status: response.status, code: payload?.error?.code } })
+    if (body?.action !== 'test') return readSnapshot(payload)
+    if (payload?.ok !== true) throw new Error('invalid_source_test')
   }
 
-  function registered(id) {
-    registering = false
-    remember(id)
-  }
-
-  return { open, close, resume, validate, finish, render, beginRegistration, registered,
-    get active() { return active }, get completed() { return completed },
-    get dirty() { return active && !completed && (draftFields.size > 0 || registering) },
-    get busy() { return working || Boolean(state?.writing || state?.refreshing) },
-    get blocked() { return Boolean(!state?.saved || state.pending || state.differences || restoredConflict || this.busy) },
-  }
-}
+  return { coverageLabel, endpointUrl, facts, failureMessage, formatTime, request, sourceStatus, syncIndicator, textElement }
+})()

@@ -1,5 +1,5 @@
-import { isIP } from 'node:net'
 import { readTimeZone } from './center/time.ts'
+import { readSourceAllowedCidrs } from './gateway/address.ts'
 import { readRevision } from './sync/protocol.ts'
 
 export class OptionsFailure extends Error {
@@ -24,22 +24,7 @@ export function isLoopback(url: URL): boolean {
   return url.hostname === '127.0.0.1' || url.hostname === '[::1]'
 }
 
-type ReceiverOptions = { host: string; port: number }
-  | { error: 'invalid_receiverEnabled' | 'invalid_ingestHost' | 'invalid_ingestPort' } | null
-
-export type CenterOptions = { gateway: URL; timeoutMs: number; receiver: ReceiverOptions; timeZone: string }
-
-function readReceiver(options: Record<string, unknown>, gateway: URL, fresh: boolean): ReceiverOptions {
-  const { receiverEnabled = !fresh, ingestHost = '127.0.0.1', ingestPort = 3494 } = options
-  if (typeof receiverEnabled !== 'boolean') return { error: 'invalid_receiverEnabled' }
-  if (!receiverEnabled) return null
-  if (typeof ingestHost !== 'string' || ingestHost.includes('%') || !isIP(ingestHost)) return { error: 'invalid_ingestHost' }
-  if (typeof ingestPort !== 'number' || !Number.isInteger(ingestPort) || ingestPort < 1 || ingestPort > 65535
-    || ingestPort === 3493 || ingestPort === Number(gateway.port || (gateway.protocol === 'https:' ? 443 : 80))) {
-    return { error: 'invalid_ingestPort' }
-  }
-  return { host: ingestHost, port: ingestPort }
-}
+export type CenterOptions = { gateway: URL; timeoutMs: number; sourceAllowedCidrs: string[]; timeZone: string }
 
 export function isFreshInstallation(options: Record<string, unknown>): boolean {
   return Object.keys(options).length === 0
@@ -49,16 +34,17 @@ export function readOptions(options: Record<string, unknown>, hostAddress?: stri
   const fresh = isFreshInstallation(options)
   if (options.enabled !== undefined && typeof options.enabled !== 'boolean') throw new OptionsFailure('invalid_enabled')
   const { collectionMode, role } = options
-  if (collectionMode !== undefined && collectionMode !== 'otlp' && collectionMode !== 'push' && collectionMode !== 'pull') {
+  if (collectionMode !== undefined && collectionMode !== 'native' && collectionMode !== 'otlp'
+    && collectionMode !== 'push' && collectionMode !== 'pull') {
     throw new OptionsFailure('invalid_collectionMode')
   }
-  if (!fresh && (options.enabled !== true || (collectionMode !== 'otlp' && collectionMode !== 'push'))) return null
+  if (!fresh && (options.enabled !== true || (collectionMode !== 'native' && collectionMode !== 'otlp' && collectionMode !== 'push'))) return null
   if (collectionMode === 'push' && role === 'sender') return null
   if (!fresh && role !== 'center') throw new OptionsFailure('invalid_role')
   if (options.configRevision !== undefined && !readConfigRevision(options.configRevision)) {
     throw new OptionsFailure('invalid_config_revision')
   }
-  const hostGateway = hostAddress && (fresh || options.receiverEnabled !== undefined) ? readGatewayUrl(`http://${hostAddress}`) : undefined
+  const hostGateway = hostAddress ? readGatewayUrl(`http://${hostAddress}`) : undefined
   const defaultGateway = hostGateway && isLoopback(hostGateway) ? hostGateway.href : 'http://127.0.0.1:3425'
   const { centerGatewayUrl = defaultGateway, requestTimeoutSec = 30, timeZone = 'Asia/Shanghai' } = options
   const gateway = readGatewayUrl(centerGatewayUrl)
@@ -70,5 +56,8 @@ export function readOptions(options: Record<string, unknown>, hostAddress?: stri
   }
   const zone = readTimeZone(timeZone)
   if (!zone) throw new OptionsFailure('invalid_timeZone')
-  return { gateway, timeoutMs: requestTimeoutSec * 1_000, receiver: readReceiver(options, gateway, fresh), timeZone: zone }
+  const allowed = options.sourceAllowedCidrs === undefined ? []
+    : typeof options.sourceAllowedCidrs === 'string' ? readSourceAllowedCidrs(options.sourceAllowedCidrs) : null
+  if (!allowed) throw new OptionsFailure('invalid_sourceAllowedCidrs')
+  return { gateway, timeoutMs: requestTimeoutSec * 1_000, sourceAllowedCidrs: allowed, timeZone: zone }
 }

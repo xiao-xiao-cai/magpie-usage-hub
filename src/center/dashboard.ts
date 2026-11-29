@@ -10,6 +10,7 @@ type Totals = {
   calls: number; input: number; output: number; cacheRead: number; cacheWrite: number
   reasoning: number; cost: number; unpriced: number; cacheUnknownCalls: number
 }
+type WeekHour = { slot: number; tokens: number; calls: number }
 type Position = { timeMs: number; sourceId: string; rowKey: string }
 type Detail = Position & {
   t: string; via: string; model: string; handedOn: number; input: number; output: number
@@ -23,20 +24,16 @@ const emptyTotals: Totals = {
   calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0,
   cost: 0, unpriced: 0, cacheUnknownCalls: 0,
 }
-function metricsSql(transport: SourceStatus['transport']) {
-  const cost = transport === 'otlp' ? 'cost' : 'CASE WHEN input + output > 0 THEN cost END'
-  const tokens = transport === 'otlp' ? 'input + output + cache_read + cache_write' : 'input + output'
-  return `
+const metrics = `
     COALESCE(SUM(1 - handed_on), 0) AS calls,
     COALESCE(SUM(input), 0) AS input,
     COALESCE(SUM(output), 0) AS output,
     COALESCE(SUM(cache_read), 0) AS cacheRead,
     COALESCE(SUM(cache_write), 0) AS cacheWrite,
     COALESCE(SUM(reasoning), 0) AS reasoning,
-    COALESCE(SUM(${cost}), 0) AS cost,
-    COALESCE(SUM(CASE WHEN ${tokens} > 0 AND cost IS NULL THEN 1 ELSE 0 END), 0) AS unpriced,
+    COALESCE(SUM(cost), 0) AS cost,
+    COALESCE(SUM(CASE WHEN input + output > 0 AND cost IS NULL THEN 1 ELSE 0 END), 0) AS unpriced,
     COALESCE(SUM(cache_unknown), 0) AS cacheUnknownCalls`
-}
 
 function readQueryTimestamp(value: string | null) {
   if (value === null || /\.\d{3}\d*[1-9]\d*(?:Z|[+-]\d{2}:\d{2})$/u.test(value)) return null
@@ -69,19 +66,15 @@ function dimensionFilter(query: Query) {
     conditions.push('model = ?')
     values.push(query.model)
   }
-  if (query.via === 'conversation') {
-    conditions.push("via IN ('direct', 'session')")
-  } else if (query.via !== null) {
+  if (query.via !== null) {
     conditions.push('via = ?')
-    values.push(query.via)
+    values.push(query.via === 'conversation' || query.via === 'session' ? 'direct' : query.via)
   }
   return { sql: conditions.map(condition => ` AND ${condition}`).join(''), values }
 }
 
 function freshness(source: SourceStatus, now: number) {
-  if (source.transport === 'legacy') return 'historical'
   if (!source.enabled || source.phase === 'paused') return 'paused'
-  if (source.transport === 'otlp') return source.lastPageAt === null ? 'waiting' : 'receiving'
   if (source.phase === 'recovery_required' || source.phase === 'rebuilding') return source.phase
   if (source.lastSeenAt === null) return 'new'
   if (now - Date.parse(source.lastSeenAt) > staleAfterMs) return 'offline'
@@ -96,11 +89,32 @@ function describeSource(source: SourceStatus, now: number) {
     hasPublishedData: source.activeGeneration !== null, freshness: freshness(source, now) }
 }
 
+function readHeatmap(db: CenterLedger['db'], scopedRows: string, values: Binding[], calendar: ReturnType<typeof createCalendar>) {
+  const records = db.query<Omit<WeekHour, 'slot'> & { timeMs: number }, Binding[]>(`
+    SELECT time_ms AS timeMs, input + output AS tokens, 1 - handed_on AS calls
+    ${scopedRows} ORDER BY time_ms
+  `)
+  const slots = new Map<number, WeekHour>()
+  let end = -Infinity
+  let current: WeekHour | undefined
+  for (const record of records.iterate(...values)) {
+    if (!current || record.timeMs >= end) {
+      const hour = calendar.weekHour(record.timeMs)
+      end = hour.end
+      current = slots.get(hour.slot) ?? { slot: hour.slot, tokens: 0, calls: 0 }
+      slots.set(hour.slot, current)
+    }
+    current.tokens += record.tokens
+    current.calls += record.calls
+  }
+  return [...slots.values()].sort((left, right) => left.slot - right.slot)
+}
+
 function summarizeSource(db: CenterLedger['db'], source: SourceStatus, query: Query, intervals: Range[],
   calendar: ReturnType<typeof createCalendar>, now: number) {
   const status = describeSource(source, now)
   const generation = source.activeGeneration
-  if (generation === null) return { ...status, coverage: null, totals: emptyTotals, buckets: [], models: [] }
+  if (generation === null) return { ...status, coverage: null, totals: emptyTotals, buckets: [], models: [], heatmap: [] }
 
   const coverage = db.query<{ first: number | null; last: number | null }, Binding[]>(`
     SELECT MIN(time_ms) AS first, MAX(time_ms) AS last FROM usage_rows WHERE source_id = ? AND generation = ?
@@ -108,7 +122,6 @@ function summarizeSource(db: CenterLedger['db'], source: SourceStatus, query: Qu
   const filter = dimensionFilter(query)
   const scopedRows = `FROM usage_rows WHERE source_id = ? AND generation = ? AND time_ms >= ? AND time_ms < ?${filter.sql}`
   const values = [source.id, generation, query.range.from, query.range.to, ...filter.values]
-  const metrics = metricsSql(source.transport)
   const totals = db.query<Totals, Binding[]>(`SELECT ${metrics} ${scopedRows}`).get(...values) ?? emptyTotals
   const models = db.query<Totals & { model: string }, Binding[]>(`
     SELECT model, ${metrics} ${scopedRows} GROUP BY model ORDER BY calls DESC, model
@@ -121,7 +134,8 @@ function summarizeSource(db: CenterLedger['db'], source: SourceStatus, query: Qu
     GROUP BY from_ms, to_ms ORDER BY from_ms
   `).all(...intervals.flatMap(({ from, to }) => [from, to]), source.id, generation, ...filter.values)
     .map(({ fromMs, toMs, ...bucketTotals }) => ({ from: calendar.format(fromMs), to: calendar.format(toMs), totals: bucketTotals }))
-  return { ...status, totals, buckets, models, coverage: coverage?.first != null && coverage.last != null ? {
+  const heatmap = readHeatmap(db, scopedRows, values, calendar)
+  return { ...status, totals, buckets, models, heatmap, coverage: coverage?.first != null && coverage.last != null ? {
     from: new Date(coverage.first).toISOString(), to: new Date(coverage.last).toISOString(),
   } : null }
 }

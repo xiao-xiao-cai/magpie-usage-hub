@@ -20,7 +20,6 @@ type DiagnosticStatus = {
   role: 'center' | null
   syncPhase: SyncPhase | null
   ready: boolean
-  receiver: 'off' | 'listening' | 'failed'
   collectorPhase: 'starting' | 'ready' | 'retrying' | 'blocked' | null
   collectorFailure: DiagnosticFailure | null
   collectorRetryAt: string | null
@@ -43,7 +42,6 @@ export function createDiagnostics(loadedRevision: string | null, role: Diagnosti
     role,
     syncPhase: null,
     ready: false,
-    receiver: 'off',
     collectorPhase: null,
     collectorFailure: null,
     collectorRetryAt: null,
@@ -158,6 +156,7 @@ export function serveDiagnostics(
         if (!admits(request, adminHeader, adminToken)) {
           return Response.json({ error: { code: 'admin_token_invalid' } }, { status: 403, headers })
         }
+        if (request.method === 'POST') server.timeout(request, 125)
         try {
           const result = await manage(request)
           headers.set('Content-Type', 'application/json; charset=utf-8')

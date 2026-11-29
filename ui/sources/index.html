@@ -1,12 +1,12 @@
     <section id="sources-section" class="config-group" aria-labelledby="sources-heading">
       <header class="config-group-head">
         <h2 id="sources-heading" class="config-group-title">用量来源</h2>
-        <div class="config-actions"><button id="refresh-sources" type="button">刷新</button><button id="add-source" class="primary" type="button">添加设备</button></div>
+        <div class="config-actions"><button id="refresh-sources" class="quiet" type="button">刷新</button><button id="add-source" class="primary" type="button">添加设备</button></div>
       </header>
       <div id="sources-card" class="panel list-panel config-card">
         <div id="source-availability" class="config-card-body">
           <p id="sources-notice" class="notice status-text" role="status" data-tone="pending">正在读取来源…</p>
-          <p id="management-reentry" hidden><button id="resume-management" class="quiet" type="button">重新连接来源管理</button></p>
+          <p id="management-reentry" hidden><button id="resume-management" class="quiet" type="button">重新打开来源管理</button></p>
         </div>
         <p id="sources-empty" class="muted" hidden>尚无已登记的来源。</p>
         <ul id="sources-rows" class="source-list" role="list" aria-labelledby="sources-heading" hidden></ul>
@@ -17,119 +17,73 @@
       <div id="editor-availability"></div>
       <header class="config-group-head">
         <h2 id="source-title" class="config-group-title" tabindex="-1">添加设备</h2>
-        <button id="refresh-editor" type="button">刷新</button>
+        <div class="config-actions">
+          <button id="reset-source" class="quiet" type="button">返回来源列表</button>
+          <button id="refresh-editor" class="quiet" type="button">刷新</button>
+        </div>
       </header>
       <div id="leave-confirmation" class="confirmation" role="group" aria-labelledby="leave-text" hidden>
         <p id="leave-text">当前有未保存的更改。</p>
-        <div class="config-actions"><button id="keep-editing" type="button">继续编辑</button><button id="discard-source" type="button">放弃更改并返回</button></div>
+        <div class="config-actions"><button id="keep-editing" class="quiet" type="button">继续编辑</button><button id="discard-source" class="danger-fill" type="button">放弃更改并返回</button></div>
       </div>
-      <ol id="onboarding-steps" class="onboarding-steps" aria-label="设备接入步骤" hidden>
-        <li id="step-register">登记来源</li><li id="step-windows">配置 Windows</li><li id="step-receipt">核对首次上报</li>
-      </ol>
-      <section id="source-overview" class="panel config-card" aria-labelledby="source-overview-title" hidden>
-        <h3 id="source-overview-title" class="section-heading config-card-title">来源状态</h3>
-        <dl id="source-facts" class="config-rows"></dl>
-        <div id="source-identity" class="config-card-body muted" hidden>来源 ID <code id="source-id"></code></div>
-        <div class="config-card-body config-actions" id="source-overview-actions" hidden>
-          <a id="local-source-hint" class="quiet" href="#view=settings" data-config-view="settings" hidden>打开中心设置</a>
-          <a id="historical-source-hint" class="quiet" href="../dashboard/" hidden>查看此来源的用量</a>
-          <div id="recovery-tools" hidden><button id="rebuild-source" type="button">确认同源重建</button></div>
-        </div>
-      </section>
-      <form id="source-form" class="panel config-card" novalidate>
-        <h3 id="source-form-title" class="section-heading config-card-title">基本信息</h3>
-        <fieldset id="source-fields" disabled aria-labelledby="source-form-title">
-          <div id="name-field" class="form-field config-row">
-            <label for="source-name">来源名称</label>
-            <input id="source-name" type="text" autocomplete="off" required>
-          </div>
-          <div id="create-credential" class="form-field config-row">
-            <div><label for="source-digest">上报令牌的 SHA-256 摘要</label><small id="source-digest-hint">在要接入的 Windows 设备生成专用令牌，并粘贴输出的 64 位摘要。</small></div>
-            <input id="source-digest" type="password" maxlength="64" autocomplete="off" spellcheck="false" aria-describedby="source-digest-hint">
-          </div>
-          <details id="token-guide" class="config-card-body"><summary class="disclosure">在设备上生成令牌与摘要</summary><p>在 Windows PowerShell 执行命令。保留此窗口，稍后用其中的令牌配置请求头。</p><pre><code id="token-command">$bytes = New-Object byte[] 32
-$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
-try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
-$usageHubToken = [BitConverter]::ToString($bytes).Replace('-', '').ToLowerInvariant()
-$sha = [Security.Cryptography.SHA256]::Create()
-try { [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($usageHubToken))).Replace('-', '').ToLowerInvariant() } finally { $sha.Dispose() }</code></pre><button type="button" id="copy-command">复制生成命令</button></details>
-          <div id="enabled-field" class="config-row">
-            <span id="source-enabled-label">允许来源上报</span>
-            <div class="segmented config-switch" role="radiogroup" aria-labelledby="source-enabled-label">
-              <label><input id="source-enabled-off" class="sr-only" type="radio" name="source-enabled"><span>关闭</span></label>
-              <label><input id="source-enabled" class="sr-only" type="radio" name="source-enabled" checked><span>开启</span></label>
-            </div>
-          </div>
-          <div id="receiver-summary" class="config-card-body toolbar" hidden><p id="saved-receiver"></p><button id="edit-receiver" type="button">更改接收设置</button></div>
-          <fieldset id="receiver-fields" aria-labelledby="receiver-title">
-            <h4 id="receiver-title" class="section-heading config-card-body">中心 OTLP 接收</h4>
-            <div class="form-field config-row"><div><label for="receiver-host">中心监听 IP</label><small id="receiver-host-hint">直连填写中心的隧道或局域网 IP。Docker 端口映射可监听 0.0.0.0，同机反向代理可监听回环。</small></div><input id="receiver-host" type="text" autocomplete="off" spellcheck="false" placeholder="例如 192.0.2.2" required aria-describedby="receiver-host-hint"></div>
-            <div class="form-field config-row"><label for="receiver-port">监听端口</label><input id="receiver-port" type="number" min="1" max="65535" step="1" required></div>
-            <div class="form-field config-row"><div><label for="receiver-endpoint">设备访问的接收地址</label><small id="receiver-endpoint-hint">填写 Windows 可达的 HTTP(S) 基础地址。Magpie 会自动追加 /v1/traces。</small></div><input id="receiver-endpoint" type="url" autocomplete="off" spellcheck="false" placeholder="http://192.0.2.2:3494" required aria-describedby="receiver-endpoint-hint"></div>
-          </fieldset>
+      <section id="source-overview-group" class="config-group" aria-label="同步状态" hidden>
+        <div id="source-overview" class="panel config-card">
+          <dl id="source-facts" class="config-rows"></dl>
           <div class="config-card-body config-actions">
-            <button id="save-source" class="primary" type="submit" disabled>保存来源</button>
+            <a id="local-source-hint" class="quiet" href="#view=settings" data-config-view="settings" hidden>打开中心设置</a>
+            <a id="source-usage" class="quiet" href="../dashboard/" hidden>查看此来源的用量</a>
+            <button id="retry-source" type="button" hidden>立即重试</button>
+            <button id="rebuild-source" class="quiet" type="button" hidden>同源重建</button>
           </div>
-        </fieldset>
-      </form>
-      <section id="windows-settings" class="panel config-card" aria-labelledby="windows-title" hidden>
-        <h3 id="windows-title" class="section-heading config-card-title" tabindex="-1">配置 Windows Magpie</h3>
-        <div class="config-card-body">在设备的「设置 → 可观测性」开启 OTLP export，并填写下列值。</div>
-        <dl id="windows-values" class="config-rows">
-          <div class="config-row"><dt>Collector</dt><dd>OTLP</dd></div>
-          <div class="config-row"><dt>OTLP endpoint</dt><dd class="config-actions"><code id="windows-endpoint"></code><button id="copy-endpoint" type="button">复制地址</button></dd></div>
-          <div class="config-row"><dt>OTLP headers</dt><dd class="config-actions"><code>Authorization=Bearer%20&lt;本机令牌&gt;</code><button type="button" id="copy-header">复制请求头命令</button></dd></div>
-          <div class="config-row"><dt>Export metrics</dt><dd>Off</dd></div>
-          <div class="config-row"><dt>Request and response content</dt><dd>Metadata only</dd></div>
-          <div class="config-row"><dt>Trace agent conversations</dt><dd>按需开启以采集会话用量</dd></div>
-        </dl>
-        <details id="header-guide" class="config-card-body"><summary class="disclosure">在设备上生成 OTLP 请求头</summary>
-          <p>在生成令牌的 PowerShell 窗口执行命令，再粘贴到 OTLP headers。</p>
-          <pre><code id="header-command">"Authorization=Bearer%20$usageHubToken" | Set-Clipboard</code></pre>
-        </details>
-        <div class="config-card-body config-actions"><button id="copy-settings" type="button">复制配置清单</button><button id="go-receipt" class="primary" type="button">下一步：核对上报</button></div>
-      </section>
-      <section id="receipt-settings" class="panel config-card" aria-labelledby="receipt-title" hidden>
-        <h3 id="receipt-title" class="section-heading config-card-title" tabindex="-1">核对首次上报</h3>
-        <dl class="config-rows">
-          <div class="config-row"><dt>上报状态<small>在设备发起一次新调用，再核对是否已收到用量。</small></dt><dd id="first-receipt" role="status"></dd></div>
-          <div id="received-at-row" class="config-row" hidden><dt>最近接收</dt><dd id="received-at"></dd></div>
-        </dl>
-        <div class="config-card-body config-actions"><button id="go-windows" type="button">返回 Windows 配置</button><button id="refresh-receipt" class="primary" type="button">核对上报状态</button></div>
-      </section>
-      <div id="source-feedback">
-        <p id="copy-notice" class="notice status-text" role="status"></p>
-        <p id="receiver-notice" class="notice status-text" role="status"></p>
-        <p id="source-notice" class="notice status-text" role="status"></p>
-        <div class="config-actions">
-          <button id="reload-receiver" type="button" hidden>重新读取中心设置</button>
-          <button id="review-receiver" type="button" hidden>采用最新设置并保留草稿</button>
         </div>
+      </section>
+      <section id="source-connection-group" class="config-group" aria-labelledby="source-form-title" hidden>
+        <header id="source-form-heading" class="config-group-head" hidden><h3 id="source-form-title" class="config-group-title">连接设置</h3></header>
+        <form id="source-form" class="panel config-card" novalidate>
+          <fieldset id="source-fields" disabled aria-labelledby="source-form-title">
+            <div class="form-field config-row">
+              <label for="source-name">来源名称</label>
+              <input id="source-name" type="text" autocomplete="off" required>
+            </div>
+            <div class="form-field config-row">
+              <div><label for="source-endpoint">Magpie 网关地址</label><small id="source-endpoint-hint">填写中心可达的私网 HTTP(S) 根地址。在可信隧道或受控私网内可使用 HTTP。</small></div>
+              <input id="source-endpoint" type="url" autocomplete="off" spellcheck="false" placeholder="http://10.0.0.5:3425" required aria-describedby="source-endpoint-hint">
+            </div>
+            <div class="form-field config-row">
+              <div><label for="source-key">只读密钥</label><small id="source-key-hint">在来源 Magpie 创建专用网关密钥，设为只读并允许读取整台设备的用量。</small></div>
+              <input id="source-key" type="password" maxlength="512" autocomplete="off" spellcheck="false" aria-describedby="source-key-hint">
+            </div>
+            <div class="config-row">
+              <span id="source-enabled-label">同步此来源</span>
+              <div class="segmented config-switch" role="radiogroup" aria-labelledby="source-enabled-label">
+                <label><input id="source-enabled-off" class="sr-only" type="radio" name="source-enabled"><span>暂停</span></label>
+                <label><input id="source-enabled" class="sr-only" type="radio" name="source-enabled" checked><span>启用</span></label>
+              </div>
+            </div>
+            <div class="config-card-body config-actions">
+              <button id="test-source" class="quiet" type="button" disabled>测试连接</button>
+              <button id="save-source" class="primary" type="button" disabled>保存并同步</button>
+            </div>
+          </fieldset>
+        </form>
+      </section>
+      <div id="source-feedback" class="config-card-body">
+        <p id="source-notice" class="notice status-text" role="status"></p>
         <div id="revision-review" hidden>
           <p id="latest-source" class="muted"></p>
           <button id="review-latest" type="button">载入最新修订并保留草稿</button>
         </div>
       </div>
-      <section id="source-credentials" class="panel config-card" aria-labelledby="credentials-heading" hidden>
-        <h3 id="credentials-heading" class="section-heading config-card-title">上报凭据</h3>
-        <dl class="config-rows"><div class="config-row"><dt>令牌状态</dt><dd id="credential-status"></dd></div></dl>
-        <form id="rotation-form" novalidate>
-          <div class="form-field config-row">
-            <label for="rotation-digest">新令牌的 SHA-256 摘要</label>
-            <input id="rotation-digest" type="password" maxlength="64" autocomplete="off" spellcheck="false">
-          </div>
-          <div class="config-card-body config-actions"><button id="rotate-source" type="submit">登记新令牌</button></div>
-        </form>
-        <div id="revoke-tools" class="config-card-body config-actions" hidden>
-          <button id="revoke-current" type="button" hidden>撤销当前令牌</button>
-          <button id="revoke-pending" type="button" hidden>撤销待用令牌</button>
-          <button id="revoke-all" type="button" hidden>撤销全部令牌</button>
+      <section id="source-guide" class="config-group" aria-labelledby="source-guide-title" hidden>
+        <header class="config-group-head"><h3 id="source-guide-title" class="config-group-title">配置来源设备</h3></header>
+        <div class="source-guide-body">
+          <ol>
+            <li>在来源 Magpie 的「设置 → 网络与共享」开启「局域网共享」，在「允许的地址」和来源防火墙中放行中心的实际出站 IP。使用 Docker 的中心应核对容器从来源侧可见的 IP。</li>
+            <li>在来源的「网关密钥」添加专用密钥并设为只读。用量采集需要读取设备的可见账本，请使用没有预算、模型或账号限制的密钥。</li>
+            <li>在<a href="#view=settings" data-config-view="settings">中心设置</a>填写允许采集的私网范围。回到本页填写来源网关与密钥，测试连通性后保存。中心将补齐该设备当前保留且授权可读的用量，然后接续同步。</li>
+          </ol>
+          <p class="source-guide-links"><a href="https://github.com/yetone/magpie/blob/v0.1.5074/docs/reference.md#L949-L1026" target="_blank" rel="noopener noreferrer">Magpie 官方文档 · 网关共享</a> <a href="https://github.com/yetone/magpie/blob/v0.1.5074/docs/reference.md#L3180-L3248" target="_blank" rel="noopener noreferrer">原生用量接口</a></p>
         </div>
-        <p id="credential-notice" class="notice config-card-body status-text" role="status"></p>
-      </section>
-      <section id="source-connection" class="panel config-card" aria-labelledby="connection-heading" hidden>
-        <h3 id="connection-heading" class="section-heading config-card-title">设备接入</h3>
-        <div class="config-row"><span id="connection-state">Windows 上报</span><button id="resume-source" type="button" hidden>配置设备接入</button></div>
       </section>
       <div id="action-confirmation" class="config-card-body confirmation" role="group" aria-labelledby="confirmation-text" hidden>
         <p id="confirmation-text"></p>
