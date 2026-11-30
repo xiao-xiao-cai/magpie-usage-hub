@@ -1,8 +1,6 @@
 const usageHubOptions = (() => {
   const fieldLabels = {
-    collectionMode: '采集模式', role: '角色', enabled: '启停', centerGatewayUrl: '中心本机网关',
-    sourceAllowedCidrs: '允许采集的私网范围', timeZone: '看板时区',
-    requestTimeoutSec: '网关请求超时', configRevision: '保存修订',
+    schema: '配置版本', role: '设备角色', enabled: '启停', center: '中心设置', source: '来源配置', configRevision: '保存修订',
   }
   const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -25,11 +23,11 @@ const usageHubOptions = (() => {
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
   }
 
-  function centerEnabled(saved) {
-    if (saved && Object.keys(saved).length === 0) return true
-    return saved?.enabled === true && saved.role === 'center'
-      && ['native', 'otlp', 'push'].includes(saved.collectionMode)
+  function roleOf(saved) {
+    return saved?.schema === 2 && saved.enabled === true && ['center', 'source'].includes(saved.role) ? saved.role : null
   }
+
+  function centerEnabled(saved) { return roleOf(saved) === 'center' }
 
   function dashboardTimestamp(value) {
     if (typeof value !== 'string'
@@ -97,14 +95,31 @@ const usageHubOptions = (() => {
   }
 
   function settingsView(saved) {
-    const timeout = saved.requestTimeoutSec ?? 30
+    const center = saved.center ?? {}
     return {
-      enabled: centerEnabled(saved),
-      centerGatewayUrl: gatewayUrl(saved.centerGatewayUrl),
-      sourceAllowedCidrs: typeof saved.sourceAllowedCidrs === 'string' ? saved.sourceAllowedCidrs : '',
-      timeZone: typeof saved.timeZone === 'string' ? saved.timeZone : 'Asia/Shanghai',
-      requestTimeoutSec: Number.isFinite(timeout) ? String(timeout) : '',
+      centerGatewayUrl: gatewayUrl(center.centerGatewayUrl),
+      ingestHost: typeof center.ingestHost === 'string' ? center.ingestHost : '',
+      ingestPort: String(center.ingestPort ?? 3494),
+      reportUrl: typeof center.reportUrl === 'string' ? center.reportUrl : '',
+      sourceAllowedCidrs: typeof center.sourceAllowedCidrs === 'string' ? center.sourceAllowedCidrs : '',
+      timeZone: typeof center.timeZone === 'string' ? center.timeZone : 'Asia/Shanghai',
+      requestTimeoutSec: String(center.requestTimeoutSec ?? 30),
     }
+  }
+
+  function sourcePatch(enrollmentFile) {
+    if (typeof enrollmentFile !== 'string' || !/^[0-9a-f]{64}\.json$/u.test(enrollmentFile)) {
+      throw new Error('enrollment_storage_unavailable')
+    }
+    return { schema: 2, role: 'source', enabled: true, source: { enrollmentFile } }
+  }
+
+  function serviceStatus(service) {
+    return fetch(new URL('api/status', service), { cache: 'no-store', credentials: 'omit', redirect: 'error',
+      signal: AbortSignal.timeout(3500) }).then(response => {
+      if (!response.ok) throw new Error('status_unavailable')
+      return response.json()
+    })
   }
 
   function isListenAddress(value) {
@@ -125,9 +140,9 @@ const usageHubOptions = (() => {
     return value === 'local' || revision(value) ? `#source=${value}` : ''
   }
 
-  function sourceCidrs(value) {
+  function sourceCidrs(value, field = 'sourceAllowedCidrs') {
     const entries = value.trim() ? value.trim().split(/\s*,\s*|\s+/u) : []
-    const invalid = () => new FieldError('sourceAllowedCidrs', '请输入私网 CIDR 范围，例如 10.0.0.5/32 或 fd00::5/128。')
+    const invalid = () => new FieldError(field, field === 'ingestHost' ? '请输入中心私网 IP。' : '请输入私网 CIDR 范围，例如 10.0.0.5/32 或 fd00::5/128。')
     if (value.length > 2048) throw invalid()
     for (const entry of entries) {
       const [ip, prefix, extra] = entry.split('/')
@@ -149,21 +164,46 @@ const usageHubOptions = (() => {
   }
 
   function settingsPatch(draft) {
-    const { enabled, requestTimeoutSec } = draft
+    const { requestTimeoutSec, ingestPort } = draft
     if (!Number.isInteger(requestTimeoutSec) || requestTimeoutSec < 1 || requestTimeoutSec > 120) {
       throw new FieldError('requestTimeoutSec', '请输入 1 至 120 的整数。')
     }
     const address = draft.centerGatewayUrl.trim()
-    const centerGatewayUrl = gatewayUrl(address) || undefined
+    const centerGatewayUrl = gatewayUrl(address)
     const timeZone = draft.timeZone.trim()
+    const ingestHost = draft.ingestHost.trim()
+    const sourceAllowedCidrs = sourceCidrs(draft.sourceAllowedCidrs)
     if (address && !centerGatewayUrl) throw new FieldError('centerGatewayUrl', '请输入有效的 HTTP(S) 回环网关根地址。')
     if (!isTimeZone(timeZone)) throw new FieldError('timeZone', '请输入有效的 IANA 时区，例如 Asia/Shanghai。')
-    return { collectionMode: 'native', role: 'center', enabled, sourceAllowedCidrs: sourceCidrs(draft.sourceAllowedCidrs),
-      requestTimeoutSec, centerGatewayUrl, timeZone }
+    if (ingestHost && !isListenAddress(ingestHost)) throw new FieldError('ingestHost', '请输入中心私网 IP。')
+    if (ingestHost) sourceCidrs(`${ingestHost}/${ingestHost.includes(':') ? 128 : 32}`, 'ingestHost')
+    if (ingestHost && !sourceAllowedCidrs) throw new FieldError('sourceAllowedCidrs', '启用监听时请填写允许上报的来源网段。')
+    if (!Number.isInteger(ingestPort) || ingestPort < 1 || ingestPort > 65535) {
+      throw new FieldError('ingestPort', '请输入 1 至 65535 的整数。')
+    }
+    const addressForSources = draft.reportUrl.trim()
+    let reportUrl = ''
+    if (addressForSources) {
+      try {
+        const url = new URL(addressForSources)
+        const ip = url.hostname.replace(/^\[|\]$/g, '')
+        if (!ingestHost || !/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(addressForSources) || !isListenAddress(ip)) throw new Error()
+        sourceCidrs(`${ip}/${ip.includes(':') ? 128 : 32}`, 'reportUrl')
+        reportUrl = url.href
+      } catch { throw new FieldError('reportUrl', '请填写来源可访问的私网 HTTP(S) 根地址。') }
+    }
+    return { schema: 2, role: 'center', enabled: true, center: { sourceAllowedCidrs, ingestHost, ingestPort,
+      requestTimeoutSec, ...(centerGatewayUrl ? { centerGatewayUrl } : {}), ...(reportUrl ? { reportUrl } : {}), timeZone } }
   }
 
   function fieldDifferences(expected, actual) {
-    return Object.keys(fieldLabels).filter(field => !Object.is(expected[field], actual[field])).map(field => fieldLabels[field])
+    return Object.keys(fieldLabels).filter(field => {
+      const left = expected[field]
+      const right = actual[field]
+      if (field !== 'center' && field !== 'source') return !Object.is(left, right)
+      const keys = new Set([...Object.keys(left ?? {}), ...Object.keys(right ?? {})])
+      return [...keys].some(key => !Object.is(left?.[key], right?.[key]))
+    }).map(field => fieldLabels[field])
   }
 
   function createSession(bridge, publish) {
@@ -224,7 +264,8 @@ const usageHubOptions = (() => {
             conflict = { latest, differences }
             return 'conflict'
           }
-          const expected = { ...latest, ...patch, configRevision: createId() }
+          const previous = latest.schema === 2 ? latest : latest.servicePort === undefined ? {} : { servicePort: latest.servicePort }
+          const expected = { ...previous, ...patch, configRevision: createId() }
           pending = expected
           result = 'readback_failed'
           try {
@@ -258,6 +299,6 @@ const usageHubOptions = (() => {
   }
 
   return { FieldError, revision, createId, centerEnabled, dashboardSearch, dashboardTimestamp, pageServiceLink,
-    sourceFragment, settingsView, settingsPatch, createSession }
+    sourceFragment, settingsView, settingsPatch, sourcePatch, roleOf, serviceStatus, createSession }
 })()
 if (typeof window !== 'undefined') window.usageHubOptions = usageHubOptions

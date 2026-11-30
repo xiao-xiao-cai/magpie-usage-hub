@@ -20,9 +20,9 @@
     </header>
 
     <section class="settings-content" aria-label="中心设置">
-      <p id="migration-guide" class="feedback" hidden>请核对设置后开启中心本机采集与用量看板。</p>
+      <div class="config-actions"><a id="change-role" class="quiet" href="index.html?role=choose">更改设备角色</a><a id="local-collection-link" class="quiet" href="#view=sources" data-config-view="sources" hidden>配置中心本机采集</a></div>
       <header class="config-group-head settings-head">
-        <h2 id="collection-heading" class="group-label">本机采集</h2>
+        <h2 id="collection-heading" class="group-label">本机网关</h2>
         <div class="settings-meta">
           <p id="settings-revision" class="revision" hidden>保存修订 <code id="revision-value"></code></p>
         </div>
@@ -40,13 +40,6 @@
           <section class="config-group" aria-labelledby="collection-heading">
             <div class="panel config-card">
               <p id="settings-message" class="config-card-body feedback status-text" role="status" data-tone="pending">正在读取设置…</p>
-              <div class="config-row">
-                <span id="enabled-label">用量同步与看板</span>
-                <div class="segmented config-switch" role="radiogroup" aria-labelledby="enabled-label">
-                  <label><input id="enabled-off" class="sr-only" type="radio" name="enabled" checked><span>关闭</span></label>
-                  <label><input id="enabled" class="sr-only" type="radio" name="enabled"><span>开启</span></label>
-                </div>
-              </div>
               <div class="form-field config-row">
                 <div><label for="centerGatewayUrl">中心本机网关</label><small id="gateway-hint">留空时使用中心宿主的回环网关。</small></div>
                 <input id="centerGatewayUrl" type="url" placeholder="http://127.0.0.1:3425" autocomplete="off" spellcheck="false" aria-describedby="gateway-hint">
@@ -58,10 +51,24 @@
             </div>
           </section>
           <section class="config-group" aria-labelledby="remote-heading">
-            <header class="config-group-head"><h2 id="remote-heading" class="group-label">远端来源</h2></header>
-            <div class="panel config-card form-field config-row">
-              <div><label for="sourceAllowedCidrs">允许采集的私网范围</label><small id="source-range-hint">填写远端来源所在的 CIDR 网段或单台设备范围，用逗号或空格分隔。留空时仅采集中心本机。</small></div>
-              <input id="sourceAllowedCidrs" type="text" maxlength="2048" placeholder="10.0.0.5/32, fd00::5/128" autocomplete="off" spellcheck="false" aria-describedby="source-range-hint">
+            <header class="config-group-head"><h2 id="remote-heading" class="group-label">来源上报</h2></header>
+            <div class="panel config-card">
+              <div class="form-field config-row">
+                <div><label for="ingestHost">监听 IP</label><small id="ingest-hint">填写来源可访问的中心私网 IP。留空时关闭来源接收。</small></div>
+                <input id="ingestHost" type="text" autocomplete="off" spellcheck="false" placeholder="10.0.0.2" aria-describedby="ingest-hint">
+              </div>
+              <div class="form-field config-row">
+                <label for="ingestPort">监听端口</label>
+                <input id="ingestPort" type="number" min="1" max="65535" step="1" value="3494" required>
+              </div>
+              <div class="form-field config-row">
+                <div><label for="sourceAllowedCidrs">允许上报的私网范围</label><small id="source-range-hint">填写中心看到的来源地址，多个 CIDR 用逗号或空格分隔。</small></div>
+                <input id="sourceAllowedCidrs" type="text" maxlength="2048" placeholder="10.0.0.5/32, fd00::5/128" autocomplete="off" spellcheck="false" aria-describedby="source-range-hint">
+              </div>
+              <div class="form-field config-row">
+                <div><label for="reportUrl">接入码中的中心地址</label><small id="report-url-hint">留空使用监听地址。端口映射或 HTTPS 反代时填写来源实际访问的根地址。</small></div>
+                <input id="reportUrl" type="url" placeholder="https://10.0.0.2:443" autocomplete="off" spellcheck="false" aria-describedby="report-url-hint">
+              </div>
             </div>
           </section>
           <section class="config-group" aria-labelledby="display-heading">
@@ -71,6 +78,10 @@
               <input id="timeZone" class="config-input-short" type="text" placeholder="Asia/Shanghai" autocomplete="off" spellcheck="false">
             </div>
           </section>
+          <div class="config-card-body config-actions" id="center-setup-actions" hidden>
+            <a class="quiet" href="index.html?role=choose">返回角色选择</a>
+            <button type="submit" class="primary">保存中心设置</button>
+          </div>
         </fieldset>
       </form>
       <div id="settings-saved" role="status" aria-atomic="true"></div>

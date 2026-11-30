@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { createHash } from 'node:crypto'
-import { openCenterLedger } from '../../src/center/ledger.ts'
+import { createCenterLedger } from '../../src/center/ledger.ts'
 import { mapNativePage } from '../../src/sync/mapping.ts'
 import { synchronizeRound } from '../../src/sync/runner.ts'
 
@@ -14,7 +14,7 @@ function nativeRow(seq: number, id: string, origin = 'gateway') {
 }
 
 test('the local collector resumes from its committed page and applies late events and tombstones', async () => {
-  const ledger = openCenterLedger(':memory:')
+  const ledger = createCenterLedger(':memory:')
   const sourceId = 'local'
   const readCursors: string[] = []
   let expire = false
@@ -23,7 +23,7 @@ test('the local collector resumes from its committed page and applies late event
     const url = new URL(request.url)
     const cursor = url.searchParams.get('cursor')
     if (url.pathname !== '/v1/magpie/usage/requests' || cursor === null) return new Response(null, { status: 404 })
-    expect(Array.from(url.searchParams.keys())).toEqual(['cursor', 'limit'])
+    expect(Array.from(url.searchParams.keys())).toEqual(['computer', 'cursor', 'limit'])
     readCursors.push(cursor)
     if (expire && cursor === 'third') return Response.json({ error: { code: 'cursor_expired' } }, { status: 410 })
     if (cursor === 'start' && !expire && !resized) {
@@ -58,7 +58,7 @@ test('the local collector resumes from its committed page and applies late event
 })
 
 test('projects native optional metrics and retracts changed rows outside the local usage scope', () => {
-  const ledger = openCenterLedger(':memory:')
+  const ledger = createCenterLedger(':memory:')
   try {
     const checkpoint = ledger.checkpoint('local')
     const page = mapNativePage({ rows: [
@@ -86,7 +86,7 @@ test('projects native optional metrics and retracts changed rows outside the loc
 })
 
 test('bounds a backlog round and resumes its unpublished backfill from the confirmed page', async () => {
-  const ledger = openCenterLedger(':memory:')
+  const ledger = createCenterLedger(':memory:')
   const sourceId = 'local'
   const cursors: (string | null)[] = []
   const gateway = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => {

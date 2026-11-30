@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { closeSync, lstatSync, openSync } from 'node:fs'
 import type { Checkpoint, CursorFailure, PageReceipt, PageSubmission, RecoveryReport, UsageRow } from '../sync/protocol.ts'
 
@@ -8,8 +8,9 @@ type SourceRow = {
   id: string
   name: string
   enabled: number
-  endpoint: string | null
-  gateway_key: string | null
+  report_digest: string | null
+  receipt_revision: string | null
+  receipt: string | null
   phase: CursorPhase
   active_generation: number | null
   write_generation: number
@@ -34,7 +35,7 @@ export type SourceStatus = {
   name: string
   enabled: boolean
   isLocal: boolean
-  transport: 'local' | 'native'
+  transport: 'local' | 'push'
   activeGeneration: number | null
   phase: Checkpoint['phase']
   hasMore: boolean
@@ -44,15 +45,14 @@ export type SourceStatus = {
   recoveryReason: CursorFailure | null
   rebuildAllowed: boolean
   gap: Gap | null
-  endpoint: string | null
-  keyConfigured: boolean
+  credentialConfigured: boolean
 }
 
-export type NativeConnection = { endpoint: string; key: string }
+export type Registration = { id: string; name: string; enabled: boolean; digest: string; seenAt: string | null }
 export type SourceEdit = { revision: string } & (
-  | { action: 'create'; id?: string; name: string; connection: NativeConnection; enabled: boolean }
-  | { action: 'update'; id: string; name?: string; enabled?: boolean; connection?: NativeConnection }
-  | { action: 'rebuild' | 'retry'; id: string }
+  | { action: 'create'; registration: Registration }
+  | { action: 'update'; id: string; name?: string; enabled?: boolean; digest?: string }
+  | { action: 'rebuild'; id: string }
 )
 
 export class CenterFailure extends Error {
@@ -85,8 +85,9 @@ const initialSchema = `
     missing_rows INTEGER,
     gap_from TEXT,
     gap_to TEXT,
-    endpoint TEXT,
-    gateway_key TEXT
+    report_digest TEXT UNIQUE,
+    receipt_revision TEXT,
+    receipt TEXT
   ) STRICT;
   CREATE TABLE usage_rows (
     source_id TEXT NOT NULL REFERENCES sources(id),
@@ -114,64 +115,36 @@ const initialSchema = `
   CREATE INDEX usage_by_model ON usage_rows (source_id, generation, model, time_ms DESC, row_key DESC);
 `
 
-function initialize(db: Database): string {
-  const version = db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version
-  if (version !== 0 && version !== 1 && version !== 2 && version !== 3) throw new CenterFailure(503, 'ledger_version_unsupported')
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;')
-  return db.transaction(() => {
-    if (version === 0) {
-      db.exec(initialSchema)
-      db.run('INSERT INTO center_meta VALUES (1, ?, ?)', [randomUUID(), randomUUID()])
-      db.run('INSERT INTO sources (id, name, enabled, revision) VALUES (?, ?, 1, ?)', ['local', '中心本机', randomUUID()])
-    }
-    const meta = db.query<{ id: string }, []>('SELECT id FROM center_meta WHERE singleton = 1').get()
-    if (!meta || !db.query("SELECT id FROM sources WHERE id = 'local'").get()) throw new CenterFailure(503, 'ledger_invalid')
-    if (version === 1 || version === 2) {
-      const retired = version === 1 ? "id <> 'local'" : "transport IN ('otlp', 'legacy') AND id <> 'local'"
-      if (db.query(`SELECT id FROM sources WHERE id <> 'local' AND NOT (${retired})`).get()) {
-        throw new CenterFailure(503, 'ledger_invalid')
-      }
-      const counts = db.query<{ sources: number; rows: number }, []>(`
-        SELECT (SELECT count(*) FROM sources WHERE ${retired}) AS sources,
-          (SELECT count(*) FROM usage_rows WHERE source_id IN (SELECT id FROM sources WHERE ${retired})) AS rows
-      `).get()
-      if (!counts) throw new CenterFailure(503, 'ledger_invalid')
-      const rows = db.run(`DELETE FROM usage_rows WHERE source_id IN (SELECT id FROM sources WHERE ${retired})`)
-      db.exec('DROP TABLE credentials')
-      const sources = db.run(`DELETE FROM sources WHERE ${retired}`)
-      if (rows.changes !== counts.rows || sources.changes !== counts.sources) throw new CenterFailure(503, 'ledger_invalid')
-      if (version === 2) db.exec('ALTER TABLE sources DROP COLUMN transport')
-      db.exec('ALTER TABLE sources ADD COLUMN endpoint TEXT; ALTER TABLE sources ADD COLUMN gateway_key TEXT;')
-    }
-    if (version !== 3) db.exec('CREATE UNIQUE INDEX source_by_endpoint ON sources (endpoint); PRAGMA user_version = 3;')
-    db.run('UPDATE center_meta SET manage_revision = ? WHERE singleton = 1', [randomUUID()])
-    db.run('UPDATE sources SET revision = ?', [randomUUID()])
-    return meta.id
-  }).immediate()
+function insertRegistration(db: Database, registration: Registration) {
+  const { id, name, enabled, digest, seenAt } = registration
+  db.run(`INSERT INTO sources (id, name, enabled, revision, report_digest, last_seen_at)
+    VALUES (?, ?, ?, ?, ?, ?)`, [id, name, Number(enabled), randomUUID(), digest, seenAt])
 }
 
-function protectFile(path: string): void {
+function protectFile(path: string, creating: boolean): void {
   if (path === ':memory:') return
   const existing = lstatSync(path, { throwIfNoEntry: false })
   if (!existing) {
+    if (!creating) throw new CenterFailure(503, 'ledger_missing')
     closeSync(openSync(path, 'wx', 0o600))
     return
   }
-  if (!existing.isFile() || (process.platform !== 'win32' && (existing.mode & 0o077) !== 0)) {
+  if (!existing.isFile() || existing.nlink !== 1 || (process.platform !== 'win32' && (existing.mode & 0o077) !== 0)) {
     throw new CenterFailure(503, 'ledger_file_unprotected')
   }
+  if (creating) throw new CenterFailure(409, 'ledger_already_exists')
 }
 
 function describe(source: SourceRow): SourceStatus {
   return {
     id: source.id, name: source.name, enabled: Boolean(source.enabled), isLocal: source.id === 'local',
-    transport: source.id === 'local' ? 'local' : 'native', activeGeneration: source.active_generation,
+    transport: source.id === 'local' ? 'local' : 'push', activeGeneration: source.active_generation,
     phase: source.enabled ? source.phase : 'paused', hasMore: Boolean(source.has_more),
     lastSeenAt: source.last_seen_at, lastSyncedAt: source.last_synced_at, lastPageAt: source.last_page_at,
     recoveryReason: source.recovery_reason,
     rebuildAllowed: source.id !== 'local' || source.phase === 'recovery_required',
     gap: source.missing_rows === null ? null : { missingRows: source.missing_rows, from: source.gap_from, to: source.gap_to },
-    endpoint: source.endpoint, keyConfigured: source.gateway_key !== null,
+    credentialConfigured: source.report_digest !== null,
   }
 }
 
@@ -244,7 +217,13 @@ function centerStore(db: Database, centerId: string) {
       to: missing.max_ms === null ? null : new Date(missing.max_ms + 1).toISOString() }
   }
 
-  const commit = db.transaction((page: PageSubmission): PageReceipt => {
+  const commit = db.transaction((page: PageSubmission, digest?: string): PageReceipt => {
+    if (digest !== undefined && authenticate(digest) !== page.sourceId) throw new CenterFailure(403, 'source_mismatch')
+    const current = source(page.sourceId)
+    if (current.enabled && current.receipt_revision === page.revision && current.receipt) {
+      const saved = JSON.parse(current.receipt) as { pageHash: string; receipt: PageReceipt }
+      if (saved.receipt.checkpoint.revision === current.revision && saved.pageHash === hashPage(page)) return saved.receipt
+    }
     const { sourceId, revision, nextCursor, hasMore, upserts, removals } = page
     const record = writableSource(sourceId, revision)
     const changes = [...upserts, ...removals]
@@ -270,10 +249,14 @@ function centerStore(db: Database, centerId: string) {
       publish ? 'sync' : record.phase, publish ? generation : record.active_generation,
       publish ? null : record.recovery_reason, gap.missingRows, gap.from, gap.to, sourceId])
     if (publish) db.run('DELETE FROM usage_rows WHERE source_id = ? AND generation <> ?', [sourceId, generation])
-    return { checkpoint: checkpoint(sourceId), upserted, removed }
+    const receipt = { checkpoint: checkpoint(sourceId), upserted, removed }
+    db.run('UPDATE sources SET receipt_revision = ?, receipt = ? WHERE id = ?',
+      [revision, JSON.stringify({ pageHash: hashPage(page), receipt }), sourceId])
+    return receipt
   })
 
-  const recover = db.transaction((report: RecoveryReport): Checkpoint => {
+  const recover = db.transaction((report: RecoveryReport, digest?: string): Checkpoint => {
+    if (digest !== undefined && authenticate(digest) !== report.sourceId) throw new CenterFailure(403, 'source_mismatch')
     const record = writableSource(report.sourceId, report.revision)
     if (report.reason === 'cursor_expired') {
       beginRebuild(record, report.reason)
@@ -289,11 +272,28 @@ function centerStore(db: Database, centerId: string) {
     return allSources.all().map(describe)
   }
 
-  function getConnection(sourceId: string): NativeConnection {
-    const { endpoint, gateway_key: key } = source(sourceId)
-    if (!endpoint || !key) throw new CenterFailure(400, 'invalid_source')
-    return { endpoint, key }
+  function authenticate(digest: string): string {
+    const record = db.query<{ id: string }, [string]>('SELECT id FROM sources WHERE report_digest = ?').get(digest)
+    if (!record || record.id === 'local') throw new CenterFailure(401, 'report_key_invalid')
+    return record.id
   }
+
+  function enrollmentState(id: string) {
+    const record = getSource.get(id)
+    return record && { enabled: Boolean(record.enabled), digest: record.report_digest }
+  }
+
+  function nodeCheckpoint(digest: string): Checkpoint {
+    const id = authenticate(digest)
+    db.run('UPDATE sources SET last_seen_at = ? WHERE id = ?', [new Date().toISOString(), id])
+    return checkpoint(id)
+  }
+
+  const localEnabled = db.transaction((enabled: boolean) => {
+    if (Boolean(source('local').enabled) === enabled) return
+    db.run('UPDATE sources SET enabled = ?, revision = ? WHERE id = ?', [Number(enabled), randomUUID(), 'local'])
+    db.run('UPDATE center_meta SET manage_revision = ? WHERE singleton = 1', [randomUUID()])
+  })
 
   function readCoverage(sourceId: string, generation: number | null): SyncProgress['coverage'] {
     if (generation === null) return null
@@ -332,44 +332,23 @@ function centerStore(db: Database, centerId: string) {
     if (revision !== managementRevision()) throw new CenterFailure(409, 'source_revision_conflict')
   }
 
-  function checkEndpoint(endpoint: string, sourceId: string): void {
-    if (db.query('SELECT id FROM sources WHERE endpoint = ? AND id <> ?').get(endpoint, sourceId)) {
-      throw new CenterFailure(409, 'source_endpoint_in_use')
-    }
-  }
-
   const editSource = db.transaction((edit: SourceEdit) => {
     assertRevision(edit.revision)
     if (edit.action === 'create') {
-      const id = edit.id ?? randomUUID()
-      if (getSource.get(id)) throw new CenterFailure(409, 'source_id_in_use')
-      checkEndpoint(edit.connection.endpoint, id)
-      db.run('INSERT INTO sources (id, name, enabled, revision, endpoint, gateway_key) VALUES (?, ?, ?, ?, ?, ?)',
-        [id, edit.name, Number(edit.enabled), randomUUID(), edit.connection.endpoint, edit.connection.key])
+      if (getSource.get(edit.registration.id)) throw new CenterFailure(409, 'source_id_in_use')
+      insertRegistration(db, edit.registration)
     } else {
       const record = source(edit.id)
-      if (edit.id === 'local' && edit.action !== 'rebuild') throw new CenterFailure(400, 'invalid_source')
-      switch (edit.action) {
-        case 'update': {
-          const { connection } = edit
-          if (connection) checkEndpoint(connection.endpoint, edit.id)
-          db.run('UPDATE sources SET name = ?, enabled = ?, revision = ?, endpoint = ?, gateway_key = ? WHERE id = ?',
-            [edit.name ?? record.name, Number(edit.enabled ?? record.enabled), randomUUID(),
-              connection?.endpoint ?? record.endpoint, connection?.key ?? record.gateway_key, edit.id])
-          if (connection && (connection.endpoint !== record.endpoint || connection.key !== record.gateway_key)) {
-            beginRebuild(record, null)
-          }
-          break
+      if (edit.action === 'update') {
+        if (edit.id === 'local') throw new CenterFailure(400, 'invalid_source')
+        db.run('UPDATE sources SET name = ?, enabled = ?, revision = ?, report_digest = ? WHERE id = ?',
+          [edit.name ?? record.name, Number(edit.enabled ?? record.enabled), randomUUID(),
+            edit.digest ?? record.report_digest, edit.id])
+      } else {
+        if (record.id === 'local' && record.phase !== 'recovery_required') {
+          throw new CenterFailure(409, 'source_rebuild_not_required')
         }
-        case 'rebuild':
-          if (record.id === 'local' && record.phase !== 'recovery_required') {
-            throw new CenterFailure(409, 'source_rebuild_not_required')
-          }
-          beginRebuild(record, record.recovery_reason)
-          break
-        case 'retry':
-          if (!record.enabled) throw new CenterFailure(409, 'source_paused')
-          break
+        beginRebuild(record, record.recovery_reason)
       }
     }
     db.run('UPDATE center_meta SET manage_revision = ? WHERE singleton = 1', [randomUUID()])
@@ -377,19 +356,51 @@ function centerStore(db: Database, centerId: string) {
   })
 
   return {
-    db, checkpoint, commit, recover, getSources, getConnection, readSyncProgress, managementSnapshot, editSource, assertRevision,
+    db, centerId, checkpoint, commit, recover, getSources, authenticate, nodeCheckpoint, localEnabled,
+    readSyncProgress, managementSnapshot, editSource, assertRevision, enrollmentState,
   }
 }
 
+const ledgerVersion = 4
+
 export function openCenterLedger(path: string) {
-  protectFile(path)
-  const db = new Database(path)
+  protectFile(path, false)
+  const db = new Database(path, { create: false })
   try {
-    return centerStore(db, initialize(db))
+    const version = db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version
+    if (version !== ledgerVersion) throw new CenterFailure(503, version ? 'ledger_version_unsupported' : 'ledger_initialization_incomplete')
+    const meta = db.query<{ id: string }, []>('SELECT id FROM center_meta WHERE singleton = 1').get()
+    if (!meta || !db.query("SELECT id FROM sources WHERE id = 'local'").get()) throw new CenterFailure(503, 'ledger_invalid')
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;')
+    return centerStore(db, meta.id)
   } catch (error) {
     db.close()
     throw error
   }
+}
+
+export function createCenterLedger(path: string, centerId: string = randomUUID(), registrations: Registration[] = [], local = true) {
+  protectFile(path, true)
+  const db = new Database(path, { create: path === ':memory:' })
+  try {
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;')
+    db.transaction(() => {
+      db.exec(initialSchema)
+      db.run('INSERT INTO center_meta VALUES (1, ?, ?)', [centerId, randomUUID()])
+      db.run('INSERT INTO sources (id, name, enabled, revision) VALUES (?, ?, ?, ?)',
+        ['local', '中心本机', Number(local), randomUUID()])
+      for (const registration of registrations) insertRegistration(db, registration)
+      db.exec(`PRAGMA user_version = ${ledgerVersion}`)
+    }).immediate()
+    return centerStore(db, centerId)
+  } catch (error) {
+    db.close()
+    throw error
+  }
+}
+
+function hashPage(page: PageSubmission): string {
+  return createHash('sha256').update(JSON.stringify(page)).digest('hex')
 }
 
 export type CenterLedger = ReturnType<typeof openCenterLedger>

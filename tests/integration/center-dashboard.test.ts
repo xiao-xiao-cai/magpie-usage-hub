@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { createDashboard } from '../../src/center/dashboard.ts'
-import { openCenterLedger, type CenterLedger } from '../../src/center/ledger.ts'
+import { createCenterLedger, type CenterLedger } from '../../src/center/ledger.ts'
 import { createCalendar, readTimeZone } from '../../src/center/time.ts'
 import type { UsageRow } from '../../src/sync/protocol.ts'
 
@@ -20,7 +20,7 @@ function commit(ledger: CenterLedger, id: string, upserts: UsageRow[], hasMore =
 
 function register(ledger: CenterLedger) {
   const { sources } = ledger.editSource({ action: 'create', revision: ledger.managementSnapshot().revision,
-    name: 'Windows 模拟来源', connection: { endpoint: 'http://10.99.0.7:3425/', key: 'fixture-key' }, enabled: true })
+    registration: { id: crypto.randomUUID(), name: 'Windows 模拟来源', digest: 'b'.repeat(64), enabled: true, seenAt: null } })
   return sources.find(source => !source.isLocal)!.id
 }
 
@@ -33,7 +33,7 @@ function request(dashboard: ReturnType<typeof createDashboard>, path: string, pa
 }
 
 test('queries native local and remote usage by device and provenance', async () => {
-  const ledger = openCenterLedger(':memory:')
+  const ledger = createCenterLedger(':memory:')
   try {
     const windows = register(ledger)
     commit(ledger, 'local', [
@@ -45,7 +45,7 @@ test('queries native local and remote usage by device and provenance', async () 
     ])
     const dashboard = createDashboard(ledger, 'America/New_York')
     const before = await (await request(dashboard, 'usage', { ...window, sourceId: windows })).json()
-    expect(before.sources[0]).toMatchObject({ transport: 'native', phase: 'backfill', freshness: 'new', hasPublishedData: false })
+    expect(before.sources[0]).toMatchObject({ transport: 'push', phase: 'backfill', freshness: 'new', hasPublishedData: false })
     expect(before.sources[0].heatmap).toEqual([])
     commit(ledger, windows, [remoteRow(1, 'through', { input: 42 }), remoteRow(2, 'direct', { model: 'session', input: 5 })])
     ledger.db.run('UPDATE sources SET last_seen_at = ? WHERE id = ?', ['2026-01-01T00:00:00Z', windows])
@@ -63,7 +63,7 @@ test('queries native local and remote usage by device and provenance', async () 
     expect(local.heatmap).toEqual([{ slot: 144, tokens: 12, calls: 1 }, { slot: 145, tokens: 24, calls: 2 }])
     expect(local.models).toMatchObject([{ model: 'other', totals: { calls: 2 } }, { model: 'sample', totals: { calls: 1 } }])
     expect(local.coverage).toEqual({ from: result.range.from, to: result.range.to })
-    expect(remote).toMatchObject({ id: windows, transport: 'native', phase: 'sync', freshness: 'offline',
+    expect(remote).toMatchObject({ id: windows, transport: 'push', phase: 'sync', freshness: 'offline',
       totals: { calls: 2, input: 47 }, lastSyncedAt: expect.any(String) })
     expect(remote.heatmap).toEqual([{ slot: 145, tokens: 51, calls: 2 }])
     expect(remote).not.toHaveProperty('activeGeneration')
@@ -84,7 +84,7 @@ test('queries native local and remote usage by device and provenance', async () 
 })
 
 test('folds matching local weekday-hours across weeks and keeps the heatmap available without a trend grain', async () => {
-  const ledger = openCenterLedger(':memory:')
+  const ledger = createCenterLedger(':memory:')
   try {
     commit(ledger, 'local', [
       row(1, '2026-11-01T18:14:59.999Z'),
@@ -105,7 +105,7 @@ test('folds matching local weekday-hours across weeks and keeps the heatmap avai
 })
 
 test('conversation combines local and remote native sessions in every selection', async () => {
-  const ledger = openCenterLedger(':memory:')
+  const ledger = createCenterLedger(':memory:')
   try {
     const windows = register(ledger)
     commit(ledger, 'local', [row(1, windowInside, { model: 'gateway' }),
@@ -147,7 +147,7 @@ test('conversation combines local and remote native sessions in every selection'
 })
 
 test('includes explicitly priced records and applies the native missing-price rule', async () => {
-  const ledger = openCenterLedger(':memory:')
+  const ledger = createCenterLedger(':memory:')
   try {
     const windows = register(ledger)
     commit(ledger, 'local', [row(1, windowInside, { input: 0, output: 0, reasoning: 0 })])
@@ -172,7 +172,7 @@ test('includes explicitly priced records and applies the native missing-price ru
 })
 
 test('pages ties across sources in order with a private cursor scoped to the selection', async () => {
-  const ledger = openCenterLedger(':memory:')
+  const ledger = createCenterLedger(':memory:')
   try {
     const windows = register(ledger)
     commit(ledger, 'local', [row(1, windowInside), row(2, windowInside, { model: 'second' })])
@@ -197,7 +197,7 @@ test('pages ties across sources in order with a private cursor scoped to the sel
 })
 
 test('keeps prior history visible during rebuild and switches to verified rows with a gap', async () => {
-  const ledger = openCenterLedger(':memory:')
+  const ledger = createCenterLedger(':memory:')
   try {
     const original = row(1, windowInside)
     commit(ledger, 'local', [original])
@@ -221,7 +221,7 @@ test('keeps prior history visible during rebuild and switches to verified rows w
 })
 
 test('validates offset timestamps and separates trend limits from historical summaries', async () => {
-  const ledger = openCenterLedger(':memory:')
+  const ledger = createCenterLedger(':memory:')
   try {
     const dashboard = createDashboard(ledger, 'Asia/Shanghai')
     const outcomes = [

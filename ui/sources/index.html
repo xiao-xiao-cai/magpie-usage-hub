@@ -1,7 +1,13 @@
     <section id="sources-section" class="config-group" aria-labelledby="sources-heading">
       <header class="config-group-head">
         <h2 id="sources-heading" class="group-label">用量来源</h2>
-        <div class="config-actions"><button id="refresh-sources" class="quiet" type="button">刷新</button><button id="add-source" class="primary" type="button">添加设备</button></div>
+        <div class="config-actions">
+          <button id="refresh-sources" class="refresh-icon" type="button" aria-label="刷新来源列表" title="刷新来源列表">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+          </button>
+          <button id="local-collection" class="quiet" type="button" disabled>启用中心本机采集</button>
+          <button id="add-source" class="primary" type="button">添加设备</button>
+        </div>
       </header>
       <div id="sources-card" class="panel list-panel config-card">
         <div id="source-availability" class="config-card-body">
@@ -19,7 +25,9 @@
         <h2 id="source-title" class="group-label" tabindex="-1">添加设备</h2>
         <div class="config-actions">
           <button id="reset-source" class="quiet" type="button">返回来源列表</button>
-          <button id="refresh-editor" class="quiet" type="button">刷新</button>
+          <button id="refresh-editor" class="refresh-icon" type="button" aria-label="刷新来源状态" title="刷新来源状态">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+          </button>
         </div>
       </header>
       <div id="leave-confirmation" class="confirmation" role="group" aria-labelledby="leave-text" hidden>
@@ -32,7 +40,8 @@
           <div class="config-card-body config-actions">
             <a id="local-source-hint" class="quiet" href="#view=settings" data-config-view="settings" hidden>打开中心设置</a>
             <a id="source-usage" class="quiet" href="../dashboard/" hidden>查看此来源的用量</a>
-            <button id="retry-source" type="button" hidden>立即重试</button>
+            <button id="approve-source" class="primary" type="button" hidden>批准接入</button>
+            <button id="issue-enrollment" class="quiet" type="button" hidden>复制接入码</button>
             <button id="rebuild-source" class="quiet" type="button" hidden>同源重建</button>
           </div>
         </div>
@@ -45,24 +54,15 @@
               <label for="source-name">来源名称</label>
               <input id="source-name" type="text" autocomplete="off" required>
             </div>
-            <div class="form-field config-row">
-              <div><label for="source-endpoint">Magpie 网关地址</label><small id="source-endpoint-hint">填写中心可达的私网 HTTP(S) 根地址。在可信隧道或受控私网内可使用 HTTP。</small></div>
-              <input id="source-endpoint" type="url" autocomplete="off" spellcheck="false" placeholder="http://10.0.0.5:3425" required aria-describedby="source-endpoint-hint">
-            </div>
-            <div class="form-field config-row">
-              <div><label for="source-key">只读密钥</label><small id="source-key-hint">在来源 Magpie 创建专用网关密钥，设为只读并允许读取整台设备的用量。</small></div>
-              <input id="source-key" type="password" maxlength="512" autocomplete="off" spellcheck="false" aria-describedby="source-key-hint">
-            </div>
-            <div class="config-row">
-              <span id="source-enabled-label">同步此来源</span>
+            <div class="config-row" id="source-enabled-row">
+              <span id="source-enabled-label">接受此来源上报</span>
               <div class="segmented config-switch" role="radiogroup" aria-labelledby="source-enabled-label">
                 <label><input id="source-enabled-off" class="sr-only" type="radio" name="source-enabled"><span>暂停</span></label>
                 <label><input id="source-enabled" class="sr-only" type="radio" name="source-enabled" checked><span>启用</span></label>
               </div>
             </div>
             <div class="config-card-body config-actions">
-              <button id="test-source" class="quiet" type="button" disabled>测试连接</button>
-              <button id="save-source" class="primary" type="button" disabled>保存并同步</button>
+              <button id="save-source" class="primary" type="submit" disabled>登记来源</button>
             </div>
           </fieldset>
         </form>
@@ -77,19 +77,32 @@
       <section id="source-guide" class="config-group" aria-labelledby="source-guide-title" hidden>
         <header class="config-group-head"><h3 id="source-guide-title" class="group-label">配置来源设备</h3></header>
         <div class="source-guide-body">
+          <p id="enrollment-instructions">登记设备后即可复制接入码。</p>
           <ol>
-            <li>在来源 Magpie 的「设置 → 网络与共享」开启「局域网共享」，在「允许的地址」和来源防火墙中放行中心的实际出站 IP。使用 Docker 的中心应核对容器从来源侧可见的 IP。</li>
-            <li>在来源的「网关密钥」添加专用密钥并设为只读。用量采集需要读取设备的可见账本，请使用没有预算、模型或账号限制的密钥。</li>
-            <li>在<a href="#view=settings" data-config-view="settings">中心设置</a>填写允许采集的私网范围。回到本页填写来源网关与密钥，测试连通性后保存。中心将补齐该设备当前保留且授权可读的用量，然后接续同步。</li>
+            <li>在来源设备安装 Magpie Usage Hub，选择「来源」。</li>
+            <li>在来源设备的 Magpie Web 粘贴接入码，点击「保存并连接」。</li>
+            <li>来源会主动连接中心。首次建库时，在此批准接入并确认创建。</li>
           </ol>
-          <p class="source-guide-links"><a href="https://github.com/yetone/magpie/blob/v0.1.5074/docs/reference.md#L949-L1026" target="_blank" rel="noopener noreferrer">Magpie 官方文档 · 网关共享</a> <a href="https://github.com/yetone/magpie/blob/v0.1.5074/docs/reference.md#L3180-L3248" target="_blank" rel="noopener noreferrer">原生用量接口</a></p>
         </div>
       </section>
-      <div id="action-confirmation" class="config-card-body confirmation" role="group" aria-labelledby="confirmation-text" hidden>
-        <p id="confirmation-text"></p>
-        <div class="config-actions">
-          <button id="confirm-action" type="button">确认</button>
-          <button id="cancel-action" type="button">取消</button>
-        </div>
-      </div>
     </section>
+    <dialog id="enrollment-dialog" class="panel enrollment-dialog" aria-labelledby="enrollment-title">
+      <h2 id="enrollment-title">接入码</h2>
+      <p id="enrollment-details">接入码 10 分钟内有效。此来源成功接入后，原上报凭据将失效。</p>
+      <div class="form-field">
+        <input id="issued-enrollment" aria-labelledby="enrollment-title" aria-describedby="enrollment-details" readonly autocomplete="off" spellcheck="false">
+      </div>
+      <p id="enrollment-copy-status" class="notice status-text" role="status"></p>
+      <div class="config-actions">
+        <button id="close-enrollment" class="quiet" type="button">关闭</button>
+        <button id="copy-enrollment" class="primary" type="button">复制接入码</button>
+      </div>
+    </dialog>
+    <dialog id="action-confirmation" class="panel" aria-labelledby="confirmation-title" aria-describedby="confirmation-text">
+      <h2 id="confirmation-title"></h2>
+      <p id="confirmation-text"></p>
+      <form method="dialog" class="config-actions">
+        <button id="cancel-action" class="quiet" type="button" value="cancel" autofocus>取消</button>
+        <button id="confirm-action" class="primary" type="button" value="confirm">确认</button>
+      </form>
+    </dialog>

@@ -1,10 +1,9 @@
-import { lstat, mkdir, realpath } from 'node:fs/promises'
-import { join } from 'node:path'
+import { mkdir, realpath } from 'node:fs/promises'
 import type { Diagnostics } from './diagnostics.ts'
 import { GatewayFailure, readGatewayPid } from './gateway/client.ts'
 import { isLoopback, readGatewayUrl } from './options.ts'
 import { StateError } from './state/errors.ts'
-import { tryAcquireSyncLock } from './state/lock.ts'
+import { tryAcquireRoleLock } from './state/lock.ts'
 
 const maxRetryDelayMs = 900_000
 
@@ -39,18 +38,6 @@ async function resolveStateDirectory(directory: string): Promise<string> {
   }
 }
 
-export async function prepareLedgerDirectory(stateDirectory: string): Promise<string> {
-  const directory = join(stateDirectory, 'push')
-  try {
-    await mkdir(directory, { recursive: true, mode: 0o700 })
-    const stat = await lstat(directory)
-    if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) throw new Error('invalid_directory')
-    return directory
-  } catch {
-    throw new StateError('state_directory_unavailable')
-  }
-}
-
 export async function acquireGatewayLock(
   stateDirectory: string, gateway: URL, timeoutMs: number, diagnostics: Diagnostics,
 ) {
@@ -69,7 +56,7 @@ export async function acquireGatewayLock(
       }
     }
     directory ??= await resolveStateDirectory(stateDirectory)
-    const lock = tryAcquireSyncLock(directory)
+    const lock = await tryAcquireRoleLock(directory)
     if (lock) return {
       directory, lock,
       async checkCollectionGateway() {

@@ -1,5 +1,10 @@
     <section class="config-group" aria-labelledby="runtime-heading">
-      <header class="config-group-head"><h2 id="runtime-heading" class="group-label">插件宿主</h2><button id="refresh" class="quiet" type="button">刷新</button></header>
+      <header class="config-group-head">
+        <h2 id="runtime-heading" class="group-label">插件宿主</h2>
+        <button id="refresh" class="refresh-icon" type="button" aria-label="刷新运行诊断" title="刷新运行诊断">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+        </button>
+      </header>
       <div class="panel config-card">
         <p id="notice" class="config-card-body status-text" role="status" data-tone="pending">正在读取后台状态…</p>
         <div id="status" hidden>

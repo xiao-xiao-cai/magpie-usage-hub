@@ -2,45 +2,42 @@ import { expect, test } from 'bun:test'
 import manifest from '../../package.json'
 import { readOptions, readGatewayUrl } from '../../src/options.ts'
 
-test('fresh and newly configured centers follow the local host gateway until one is selected explicitly', () => {
-  expect(readOptions(manifest.magpie.options)).toMatchObject({ sourceAllowedCidrs: [], timeZone: 'Asia/Shanghai' })
-  expect(readOptions({}, '127.0.0.1:4510')?.gateway.href).toBe('http://127.0.0.1:4510/')
-  expect(readOptions({}, '[::1]:4510')?.gateway.href).toBe('http://[::1]:4510/')
-  for (const invalid of ['0.0.0.0:4510', 'remote.example:4510', '127.0.0.1:4510/foo']) {
-    expect(readOptions({}, invalid)?.gateway.href).toBe('http://127.0.0.1:3425/')
-  }
-  const center = { enabled: true, collectionMode: 'native', role: 'center' }
+const center = { schema: 2, enabled: true, role: 'center', center: {}, configRevision: crypto.randomUUID() }
+
+test('fresh and development-era installations wait for a role', () => {
+  expect(readOptions(manifest.magpie.options)).toBeNull()
+  expect(readOptions({ enabled: true, collectionMode: 'native', role: 'center' })).toBeNull()
+  expect(readOptions({ ...center, enabled: false })).toBeNull()
+})
+
+test('center separates the loopback gateway from the private receiver', () => {
   expect(readOptions(center, '127.0.0.1:4510')?.gateway.href).toBe('http://127.0.0.1:4510/')
-  expect(readOptions({ ...center, centerGatewayUrl: 'http://127.0.0.1:4525' }, '127.0.0.1:4510')?.gateway.port).toBe('4525')
-  expect(readOptions({ enabled: false })).toBe(null)
+  expect(readOptions(center, '[::1]:4510')?.gateway.href).toBe('http://[::1]:4510/')
+  expect(readOptions(center, '0.0.0.0:4510')?.gateway.href).toBe('http://127.0.0.1:3425/')
+  expect(readOptions({ ...center, center: { ingestHost: '10.99.0.2', sourceAllowedCidrs: '10.99.0.0/24' } }))
+    .toMatchObject({ role: 'center', ingestHost: '10.99.0.2', ingestPort: 3494, sourceAllowedCidrs: ['10.99.0.0/24'] })
+  for (const [draft, issue] of [
+    [{ centerGatewayUrl: 'https://remote.example' }, 'gateway_not_loopback'],
+    [{ centerGatewayUrl: 'http://127.0.0.1/path' }, 'invalid_centerGatewayUrl'],
+    [{ sourceAllowedCidrs: '0.0.0.0/0' }, 'invalid_sourceAllowedCidrs'],
+    [{ ingestHost: '10.99.0.2' }, 'invalid_sourceAllowedCidrs'],
+    [{ ingestHost: '0.0.0.0' }, 'invalid_ingest_host'],
+    [{ ingestPort: 65536 }, 'invalid_ingest_port'],
+    [{ requestTimeoutSec: '30' }, 'invalid_requestTimeoutSec'],
+    [{ timeZone: '+08:00' }, 'invalid_timeZone'],
+  ] as const) expect(() => readOptions({ ...center, center: draft })).toThrow(issue)
 })
 
-test('explicitly enabled center settings use a loopback gateway and configurable private ranges', () => {
-  const options = { collectionMode: 'native', role: 'center', enabled: true }
-  expect(readOptions({ enabled: true, role: 'center', ingestPort: 3494 })).toBeNull()
-  expect(readOptions({ ...options, collectionMode: 'pull' })).toBeNull()
-  expect(readOptions({ ...options, enabled: false })).toBeNull()
-  expect(readOptions(options)).toMatchObject({ timeoutMs: 30_000, sourceAllowedCidrs: [], timeZone: 'Asia/Shanghai' })
-  expect(readOptions(options)?.gateway.href).toBe('http://127.0.0.1:3425/')
-  expect(readOptions({ ...options, centerGatewayUrl: 'https://[::1]:4525', requestTimeoutSec: 120 })?.timeoutMs).toBe(120_000)
-  expect(() => readOptions({ ...options, centerGatewayUrl: 'https://remote.example' })).toThrow('gateway_not_loopback')
-  expect(() => readOptions({ ...options, centerGatewayUrl: 'http://127.0.0.1/path' })).toThrow('invalid_centerGatewayUrl')
-  expect(readOptions({ ...options, sourceAllowedCidrs: '10.99.0.0/24, fd00::/64' })?.sourceAllowedCidrs)
-    .toEqual(['10.99.0.0/24', 'fd00::/64'])
-  expect(() => readOptions({ ...options, sourceAllowedCidrs: '0.0.0.0/0' })).toThrow('invalid_sourceAllowedCidrs')
-  expect(() => readOptions({ ...options, timeZone: '+08:00' })).toThrow('invalid_timeZone')
-  expect(() => readOptions({ ...options, requestTimeoutSec: 0 })).toThrow('invalid_requestTimeoutSec')
-  expect(() => readOptions({ ...options, requestTimeoutSec: '30' })).toThrow('invalid_requestTimeoutSec')
-  expect(() => readOptions({ ...options, configRevision: 'invalid' })).toThrow('invalid_config_revision')
-  expect(() => readOptions({ ...options, enabled: 'true' })).toThrow('invalid_enabled')
-})
-
-test('upgrades previous center options and ignores obsolete listener fields', () => {
-  const options = { collectionMode: 'push', role: 'center', enabled: true, ingestHost: '0.0.0.0', ingestPort: 4494 }
-  expect(readOptions(options)).toMatchObject({ sourceAllowedCidrs: [], timeZone: 'Asia/Shanghai' })
-  expect(readOptions({ ...options, ingestPort: 'invalid' }, '127.0.0.1:4510')?.gateway.href).toBe('http://127.0.0.1:4510/')
-  expect(readOptions({ ...options, role: 'sender' })).toBeNull()
-  expect(() => readOptions({ ...options, collectionMode: 'otlp', role: 'sender' })).toThrow('invalid_role')
+test('source configuration specifies a local file name and uses the actual host gateway', () => {
+  const options = { ...center, role: 'source', source: { enrollmentFile: 'office_1.json' } }
+  const waiting = readOptions({ ...options, source: {} }, '[::1]:4310')
+  expect(waiting).toMatchObject({ role: 'source', timeoutMs: 30_000 })
+  expect(waiting).not.toHaveProperty('enrollmentFile')
+  expect(readOptions(options, '[::1]:4310')).toMatchObject({ role: 'source', enrollmentFile: 'office_1.json', timeoutMs: 30_000 })
+  expect(readOptions(options, '[::1]:4310')?.gateway.href).toBe('http://[::1]:4310/')
+  for (const enrollmentFile of ['', null, '../secret.json', '/test.json', 'C:\\test.json', 'aux.json', 'a.json:stream']) {
+    expect(() => readOptions({ ...options, source: { enrollmentFile } })).toThrow('invalid_enrollment_file')
+  }
 })
 
 test('gateway roots permit HTTP and HTTPS authority syntax and reject extra URL components', () => {

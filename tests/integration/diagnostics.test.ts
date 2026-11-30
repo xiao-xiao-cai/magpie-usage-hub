@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDiagnostics, serveDiagnostics } from '../../src/diagnostics.ts'
 import { requestDirect } from '../../src/gateway/direct.ts'
-import { readManagementToken } from '../../src/state/management.ts'
+import { readPageToken } from '../../src/state/management.ts'
 
 const revision = 'b02166b2-07f4-4208-aa01-8dfb9acf244e'
 
@@ -20,7 +20,7 @@ test('loopback status only reports migration and ready diagnostics and rejects f
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect(await response.json()).toEqual({
       schema: 'magpie-usage-hub/status-v1', loadedRevision: revision, appliedRevision: null,
-      phase: 'migration_required', role: null, syncPhase: null, ready: false, hasMore: false,
+      phase: 'migration_required', role: null, cleanupAt: null, cleanupState: null, ledgerPresent: false, syncPhase: null, ready: false, hasMore: false,
       collectorPhase: null, collectorFailure: null, collectorRetryAt: null,
       failure: null, lastAttemptAt: null, retryAt: null, lastPageAt: null, lastSyncedAt: null,
     })
@@ -169,6 +169,60 @@ test('source management requires its management page token', async () => {
   }
 })
 
+test('source enrollment accepts a POST only from a page holding its enrollment token', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'muh-enrollment-http-'))
+  const diagnostics = createDiagnostics(revision, 'source')
+  const server = serveDiagnostics(diagnostics, 0, undefined, undefined, directory)
+  try {
+    const page = await fetch(new URL('?view=source&setup=1', server.url))
+    const token = /name="usage-enrollment-token" content="([a-f0-9]{64})"/.exec(await page.text())?.[1]
+    if (!token) throw new Error('missing fixture enrollment token')
+    const url = new URL('api/source-enrollment', server.url)
+    const allowed = { Origin: 'null', 'X-Magpie-Usage-Enrollment': token, 'Content-Type': 'application/json' }
+    const post = (headers: HeadersInit) => fetch(url, { method: 'POST', headers, body: '{"code":"invalid"}' })
+    expect((await fetch(url, { headers: allowed })).status).toBe(405)
+    expect((await post({ Origin: 'null' })).status).toBe(403)
+    expect((await post({ ...allowed, Origin: 'https://unrelated.example' })).status).toBe(403)
+    const preflight = await fetch(url, { method: 'OPTIONS', headers: { Origin: 'null' } })
+    expect(preflight.headers.get('access-control-allow-headers')).toContain('X-Magpie-Usage-Enrollment')
+    const invalid = await post(allowed)
+    expect(invalid.status).toBe(400)
+    expect(await invalid.json()).toEqual({ error: { code: 'enrollment_invalid' } })
+
+    const preview = new URL('api/source-enrollment/preview', server.url)
+    const invitation = 'f'.repeat(64)
+    const code = (centerUrl: string) => `muh1.${Buffer.from(JSON.stringify({ centerUrl, sourceId: revision, centerId: revision, invitation })).toString('base64url')}`
+    const readPreview = (centerUrl: string, headers: HeadersInit = allowed) => fetch(preview, {
+      method: 'POST', headers, body: JSON.stringify({ code: code(centerUrl) }),
+    })
+    expect((await readPreview('https://[fd00::a]/', { 'Content-Type': 'application/json' })).status).toBe(403)
+    expect(await (await readPreview('https://[fd00::a]/')).json()).toEqual({ centerAddress: 'https://[fd00::a]:443' })
+    expect((await readPreview('https://operator@10.0.0.2/')).status).toBe(400)
+    expect((await readPreview('https://example.org/')).status).toBe(400)
+
+    const status = new URL('api/source-status', server.url)
+    const checkedAt = '2026-11-30T05:00:00.000Z'
+    diagnostics.useSourceTarget(new URL('http://10.0.0.2:3494/'))
+    diagnostics.update({ appliedRevision: revision, lastAttemptAt: checkedAt, lastSyncedAt: checkedAt, syncPhase: 'sync', collectorPhase: 'ready' })
+    expect((await fetch(status, { headers: { Origin: 'null' } })).status).toBe(403)
+    expect((await fetch(status, { headers: { ...allowed, Origin: 'https://unrelated.example' } })).status).toBe(403)
+    const response = await fetch(status, { headers: allowed })
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(await response.json()).toEqual({ role: 'source', loadedRevision: revision, appliedRevision: revision,
+      phase: 'starting', centerAddress: 'http://10.0.0.2:3494', syncPhase: 'sync', collectorPhase: 'ready',
+      failure: null, hasMore: false, lastAttemptAt: checkedAt, lastSyncedAt: checkedAt, cleanupAt: null, cleanupState: null })
+    diagnostics.useSourceTarget(new URL('http://10.0.0.2:3495/'))
+    expect(await (await fetch(status, { headers: allowed })).json()).toMatchObject({ centerAddress: 'http://10.0.0.2:3495',
+      collectorPhase: 'starting', lastSyncedAt: null, syncPhase: null })
+    const publicStatus = await (await fetch(new URL('api/status', server.url))).text()
+    expect(publicStatus).not.toContain('10.0.0.2')
+    expect(publicStatus).not.toContain(token)
+  } finally {
+    await server.stop(true)
+    await rmdir(directory)
+  }
+})
+
 test('configuration legacy routes serve one composed document and all shared assets', async () => {
   const server = serveDiagnostics(createDiagnostics(revision), 0)
   try {
@@ -199,17 +253,19 @@ test('configuration legacy routes serve one composed document and all shared ass
   }
 })
 
-test('management key survives Bun replacement under the same Magpie host and changes with its owner', async () => {
+test('page keys survive Bun replacement under the same Magpie host and are scoped by owner and purpose', async () => {
   const hostDirectory = await mkdtemp(join(tmpdir(), 'usage-hub-management-'))
   try {
-    const [first, concurrent] = await Promise.all([
-      readManagementToken(hostDirectory, 41001), readManagementToken(hostDirectory, 41001),
+    const [first, concurrent, sourcePage] = await Promise.all([
+      readPageToken(hostDirectory, 'management', 41001), readPageToken(hostDirectory, 'management', 41001),
+      readPageToken(hostDirectory, 'source-page', 41001),
     ])
-    const afterWorkerRestart = await readManagementToken(hostDirectory, 41001)
-    const otherHost = await readManagementToken(hostDirectory, 41002)
+    const afterWorkerRestart = await readPageToken(hostDirectory, 'source-page', 41001)
+    const otherHost = await readPageToken(hostDirectory, 'management', 41002)
     expect(first).toMatch(/^[a-f0-9]{64}$/u)
     expect(concurrent).toBe(first)
-    expect(afterWorkerRestart).toBe(first)
+    expect(sourcePage).not.toBe(first)
+    expect(afterWorkerRestart).toBe(sourcePage)
     expect(otherHost).not.toBe(first)
   } finally {
     const pluginDirectory = join(hostDirectory, 'magpie-usage-hub')

@@ -25,22 +25,50 @@
         <button id="period-today" type="button" aria-pressed="false">今天</button>
         <button id="period-7d" type="button" aria-pressed="true">近 7 天</button>
         <button id="period-30d" type="button" aria-pressed="false">近 30 天</button>
-        <button id="period-custom" type="button" aria-pressed="false" aria-expanded="false" aria-controls="custom-range">自定义</button>
+        <button id="period-custom" type="button" aria-pressed="false" aria-haspopup="dialog" aria-expanded="false" aria-controls="custom-range">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h10v8.5H3zM3 7h10M5.5 3v3M10.5 3v3"/></svg>
+          <span id="custom-period-label">自定义</span>
+        </button>
+        <div id="custom-range" class="range-popover" role="dialog" aria-label="选择统计日期" aria-describedby="range-hint" hidden>
+          <p id="range-hint" role="status">先选第一天，再选最后一天</p>
+          <div class="range-times range-hours" role="group" aria-label="最近小时数">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/></svg>
+            <input id="recent-hours" type="text" inputmode="numeric" enterkeyhint="go" maxlength="3" placeholder="24" autocomplete="off" aria-labelledby="recent-hours-label">
+            <label id="recent-hours-label" for="recent-hours">小时内</label>
+            <button id="apply-hours" class="range-apply" type="button" aria-label="应用小时数" hidden>应用</button>
+          </div>
+          <div class="range-shortcuts" role="group" aria-label="快捷日期">
+            <button id="range-yesterday" type="button">昨天</button>
+            <button id="range-this-month" type="button">本月</button>
+            <button id="range-last-month" type="button">上个月</button>
+            <button id="range-90d" type="button">90 天</button>
+          </div>
+          <div class="range-month-nav">
+            <button id="range-prev" type="button" aria-label="上个月"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 4 6 8l4 4"/></svg></button>
+            <span id="range-month" aria-live="polite"></span>
+            <button id="range-next" type="button" aria-label="下个月"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg></button>
+          </div>
+          <div class="range-weekdays" aria-hidden="true"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
+          <div id="range-days" class="range-days" role="group" aria-label="日期"></div>
+          <div class="range-times" role="group" aria-label="起止时间">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/></svg>
+            <input id="range-from-time" type="text" inputmode="numeric" enterkeyhint="go" maxlength="5" placeholder="00:00" autocomplete="off" aria-label="开始时间" title="开始时间">
+            <span aria-hidden="true">–</span>
+            <input id="range-to-time" type="text" inputmode="numeric" enterkeyhint="go" maxlength="5" placeholder="24:00" autocomplete="off" aria-label="结束时间" title="结束时间">
+            <button id="apply-clock" class="range-apply" type="button" aria-label="应用起止时间" hidden>应用</button>
+          </div>
+          <p id="range-error" role="status"></p>
+        </div>
       </div>
       <div class="inline-field"><span id="via-label">口径</span><button id="via" class="picker quiet" type="button" aria-labelledby="via-label via-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="via-value">网关</span></button></div>
       <div class="dashboard-actions">
-        <button id="refresh" class="quiet" type="button">刷新</button>
+        <button id="refresh" class="refresh-icon" type="button" aria-label="刷新用量" title="刷新用量">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+        </button>
         <div id="billing" class="billing" hidden><span>已计价估算费用</span><strong id="billed"></strong><span id="unpriced" hidden></span></div>
         <a id="settings" class="quiet" href="../sources/">配置</a>
       </div>
     </div>
-    <form id="custom-range" class="range-form panel" novalidate hidden>
-      <label for="from">开始时间<input id="from" type="text" required maxlength="40" placeholder="2026-11-27T08:00:00+08:00" autocomplete="off" spellcheck="false" aria-describedby="range-hint"></label>
-      <label for="to">结束时间<input id="to" type="text" required maxlength="40" placeholder="2026-11-27T09:00:00+08:00" autocomplete="off" spellcheck="false" aria-describedby="range-hint"></label>
-      <button id="apply-range" class="primary" type="button">应用时间</button>
-      <small id="range-hint" class="muted">使用带时区偏移或 Z 的时间。区间含开始、不含结束。</small>
-      <span id="range-error" class="status-text" role="status" data-tone="error"></span>
-    </form>
     <div class="feedback"><span id="notice" class="status-text" role="status" data-tone="pending">正在读取用量…</span><button id="retry" class="quiet" type="button" hidden>重试</button><button id="reload" class="quiet" type="button" hidden>重新加载页面</button></div>
     <div id="loading" class="panel loading-stats" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
     <aside id="register-banner" class="register-banner" hidden>
@@ -48,7 +76,7 @@
     </aside>
     <div id="results" aria-busy="true" hidden>
       <div class="scope-bar">
-        <div class="inline-field"><span id="source-label">来源</span><button id="source" class="picker quiet" type="button" aria-labelledby="source-label source-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="source-value">全部来源</span></button></div>
+        <div class="inline-field"><span id="source-label" class="sr-only">来源</span><button id="source" class="picker quiet" type="button" aria-labelledby="source-label source-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="source-value">全部来源</span></button></div>
         <div id="model-field" class="inline-field" hidden><span id="model-label">模型</span><button id="model" class="picker quiet" type="button" aria-labelledby="model-label model-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="model-value">全部模型</span></button></div>
         <div class="scope-time muted"><span id="range-label"></span><span>更新于 <time id="read-at"></time></span></div>
       </div>

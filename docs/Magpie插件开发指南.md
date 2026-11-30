@@ -58,6 +58,8 @@ magpie web --addr 127.0.0.1:3498 --gateway
 
 在浏览器的「插件」中打开 Usage Hub。查看完毕后，在启动预览的终端按 `Ctrl+C` 停止。
 
+用 Magpie Web `0.1.5163` 验证插件整页刷新时，在 `3498` 的「设置 → 通用」将「网关模式」设为「关闭」，再从导航打开 Usage Hub 并刷新。该版本在网关模式下可能跳到「供应商」，此时应分别核对宿主导航和插件角色。
+
 ## 3. 第一个插件：今日用量页面
 
 在开发目录建立 `magpie-usage-glance-dev`，按以下结构放置三个文件。包名使用 ASCII，中文名称用 `magpie.page.title` 或 `magpie.page.titles` 声明。

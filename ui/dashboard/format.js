@@ -41,5 +41,35 @@ window.usageHubFormat = (() => {
     }
   }
 
-  return { compactCount, cost, duration, createTimeFormats }
+  function createRangeClock(timeZone) {
+    const offsetFormat = new Intl.DateTimeFormat('en', { timeZone, timeZoneName: 'longOffset' })
+    const offset = instant => {
+      const name = offsetFormat.formatToParts(instant).find(part => part.type === 'timeZoneName').value
+      if (name === 'GMT') return 0
+      const [hours, minutes, seconds = 0] = name.slice(4).split(':').map(Number)
+      return (name[3] === '-' ? -1 : 1) * (hours * 3600 + minutes * 60 + seconds) * 1000
+    }
+    const wall = instant => instant + offset(instant)
+    function instant(wallTime, dayBoundary) {
+      // Probe both sides of a transition and choose the first occurrence of a repeated time.
+      const day = 86_400_000
+      const offsets = new Set([offset(wallTime - day), offset(wallTime), offset(wallTime + day)])
+      const candidates = [...offsets].map(value => wallTime - value).sort((left, right) => left - right)
+      const exact = candidates.find(value => wall(value) === wallTime)
+      if (exact !== undefined || !dayBoundary) return exact
+
+      // A whole day starts at the transition if the clocks skip its midnight.
+      let lower = candidates[0]
+      let upper = candidates.at(-1)
+      while (upper - lower > 1) {
+        const middle = lower + Math.floor((upper - lower) / 2)
+        if (wall(middle) < wallTime) lower = middle
+        else upper = middle
+      }
+      return upper
+    }
+    return { wall, instant }
+  }
+
+  return { compactCount, cost, duration, createTimeFormats, createRangeClock }
 })()

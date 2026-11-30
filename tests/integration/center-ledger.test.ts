@@ -2,13 +2,10 @@ import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, dirname, join } from 'node:path'
-import { CenterFailure, type CenterLedger, openCenterLedger } from '../../src/center/ledger.ts'
-import { createSourceManagement } from '../../src/center/sources.ts'
+import { join } from 'node:path'
+import { createCenterLedger, type CenterLedger, openCenterLedger } from '../../src/center/ledger.ts'
 import type { Checkpoint, PageSubmission, UsageRow } from '../../src/sync/protocol.ts'
 
-const key = 'fixture-key'
-const endpoint = 'http://10.99.0.7:3425/'
 const rowKey = 'd'.repeat(64)
 const olderKey = 'e'.repeat(64)
 const recent = '2026-11-27T19:00:00+08:00'
@@ -31,73 +28,23 @@ function visibleRows(ledger: CenterLedger, id: string) {
     WHERE id = ? ORDER BY usage_rows.time_ms`).all(id)
 }
 
-function manageFixture(ledger: CenterLedger) {
-  const changed: (string | undefined)[] = []
-  const manage = createSourceManagement(ledger, {
-    status: () => undefined,
-    changed: id => changed.push(id),
-    async verify(connection) {
-      if (connection.key === 'fixture-rejected') throw new CenterFailure(502, 'unauthorized')
-      return { ...connection, endpoint: new URL(connection.endpoint).href }
-    },
-  })
-  const path = 'http://127.0.0.1/api/sources'
-  const send = (body?: object) => manage(body === undefined ? new Request(path) : new Request(path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
-  }))
-  const edit = (body: object) => send({ revision: ledger.managementSnapshot().revision, ...body })
-  return { send, edit, changed }
-}
-
 function register(ledger: CenterLedger, number: number) {
   const id = crypto.randomUUID()
-  ledger.editSource({ revision: ledger.managementSnapshot().revision, action: 'create', id,
-    name: `来源 ${number}`, enabled: true, connection: { endpoint: `http://10.99.0.${number}:3425/`, key } })
+  ledger.editSource({ revision: ledger.managementSnapshot().revision, action: 'create',
+    registration: { id, name: `来源 ${number}`, enabled: true, digest: number.toString(16).padStart(64, '0'), seenAt: null } })
   return id
 }
 
-test('serializes source edits, verifies distinct endpoints and redacts saved keys', async () => {
-  const ledger = openCenterLedger(':memory:')
-  try {
-    const { send, edit, changed } = manageFixture(ledger)
-    const id = crypto.randomUUID()
-    const draft = { action: 'create', id, name: '合成 Windows', endpoint, key }
-    const tested = await send({ action: 'test', endpoint, key })
-    expect(await tested.json()).toEqual({ ok: true })
-    expect(ledger.getSources()).toHaveLength(1)
-    const responses = await Promise.all([edit(draft), edit(draft)])
-    expect(responses.map(response => response.status).sort()).toEqual([201, 409])
-    const snapshot = await responses.find(response => response.status === 201)!.text()
-    expect(snapshot).not.toContain(key)
-    expect(snapshot).not.toContain('activeGeneration')
-    expect(JSON.parse(snapshot).sources[1]).toMatchObject({ id, endpoint, keyConfigured: true,
-      transport: 'native', phase: 'backfill', syncing: false, stagedRows: 0, coverage: null })
-    expect(changed).toEqual([id])
-    const duplicate = await edit({ ...draft, id: crypto.randomUUID() })
-    expect(await duplicate.json()).toEqual({ error: { code: 'source_endpoint_in_use' } })
-    ledger.commit(page(ledger.checkpoint(id), 1, [row(1)]))
-    const before = ledger.checkpoint(id)
-    const denied = await edit({ action: 'update', id, key: 'fixture-rejected' })
-    expect(await denied.json()).toEqual({ error: { code: 'unauthorized' } })
-    expect(ledger.checkpoint(id)).toEqual(before)
-    expect(ledger.getConnection(id).key).toBe(key)
-    const updated = await edit({ action: 'update', id, key: 'fixture-new-key' })
-    expect((await updated.json()).sources[1]).toMatchObject({ phase: 'rebuilding', coverage: { count: 1 } })
-    expect(ledger.checkpoint(id).cursor).toBe('start')
-    expect(() => ledger.commit(page(before, 2, [row(2)]))).toThrow('checkpoint_conflict')
-    expect(visibleRows(ledger, id)).toHaveLength(1)
-  } finally {
-    ledger.db.close()
-  }
-})
+function sourceProgress(ledger: CenterLedger) {
+  return ledger.getSources().map(source => ({ ...source, ...ledger.readSyncProgress(source.id) }))
+}
 
 test('publishes complete source snapshots and replays late changes without mixing identical IDs', async () => {
-  const ledger = openCenterLedger(':memory:')
+  const ledger = createCenterLedger(':memory:')
   try {
     const sourceA = register(ledger, 7)
     const sourceB = register(ledger, 8)
-    const { send } = manageFixture(ledger)
-    const sources = async () => (await (await send()).json()).sources
+    const sources = () => sourceProgress(ledger)
     expect(await sources()).toMatchObject([{ id: 'local' }, { id: sourceA, stagedRows: 0 }, { id: sourceB, stagedRows: 0 }])
     const staged = ledger.commit(page(ledger.checkpoint(sourceA), 1, [row(1)], true))
     expect(staged.checkpoint).toMatchObject({ phase: 'backfill', lastSyncedAt: null })
@@ -128,7 +75,7 @@ test('publishes complete source snapshots and replays late changes without mixin
 })
 
 test('rolls back rows if the checkpoint fails and confirms the retry once', () => {
-  const ledger = openCenterLedger(':memory:')
+  const ledger = createCenterLedger(':memory:')
   try {
     const source = register(ledger, 7)
     const checkpoint = ledger.checkpoint(source)
@@ -140,7 +87,8 @@ test('rolls back rows if the checkpoint fails and confirms the retry once', () =
     expect(ledger.checkpoint(source)).toEqual(checkpoint)
     ledger.db.exec('DROP TRIGGER fixture_write_failure')
     expect(ledger.commit(payload).upserted).toBe(1)
-    expect(() => ledger.commit(payload)).toThrow('checkpoint_conflict')
+    expect(ledger.commit(payload).upserted).toBe(1)
+    expect(() => ledger.commit({ ...payload, nextCursor: 'conflict' })).toThrow('checkpoint_conflict')
     expect(visibleRows(ledger, source)).toHaveLength(1)
   } finally {
     ledger.db.close()
@@ -148,11 +96,10 @@ test('rolls back rows if the checkpoint fails and confirms the retry once', () =
 })
 
 test('keeps an expired snapshot visible during rebuild and waits for confirmation on a reset', async () => {
-  const ledger = openCenterLedger(':memory:')
+  const ledger = createCenterLedger(':memory:')
   try {
     const sourceId = register(ledger, 7)
-    const { send, edit } = manageFixture(ledger)
-    const current = async () => (await (await send()).json()).sources[1]
+    const current = () => sourceProgress(ledger)[1]
     const first = ledger.commit(page(ledger.checkpoint(sourceId), 2, [row(1, { rowKey: olderKey, t: older }), row(2)]))
     const rebuilding = ledger.recover({ sourceId, revision: first.checkpoint.revision, reason: 'cursor_expired' })
     expect(rebuilding).toMatchObject({ phase: 'rebuilding', cursor: 'start' })
@@ -166,8 +113,7 @@ test('keeps an expired snapshot visible during rebuild and waits for confirmatio
     const reset = ledger.recover({ sourceId, revision: completed.checkpoint.revision, reason: 'cursor_reset' })
     expect(reset).toMatchObject({ phase: 'recovery_required', cursor: completed.checkpoint.cursor })
     expect(() => ledger.commit(page(reset, 3))).toThrow('source_recovery_required')
-    const approved = await edit({ action: 'rebuild', id: sourceId })
-    expect(approved.status).toBe(200)
+    ledger.editSource({ revision: ledger.managementSnapshot().revision, action: 'rebuild', id: sourceId })
     expect(ledger.checkpoint(sourceId)).toMatchObject({ phase: 'rebuilding', cursor: 'start' })
     expect(visibleRows(ledger, sourceId)).toHaveLength(1)
   } finally {
@@ -175,63 +121,23 @@ test('keeps an expired snapshot visible during rebuild and waits for confirmatio
   }
 })
 
-for (const version of [1, 2]) test(`schema ${version} migration clears retired sources atomically and keeps the local cursor`, async () => {
-  const root = await realpath(tmpdir())
-  const directory = await mkdtemp(join(root, 'mpu-center-ledger-'))
+test('opens only an existing current ledger and leaves a development-era file unchanged', async () => {
+  const directory = await mkdtemp(join(await realpath(tmpdir()), 'mpu-center-ledger-'))
   const path = join(directory, 'center.sqlite')
-  let ledger: CenterLedger | undefined
   try {
-    ledger = openCenterLedger(path)
-    const legacy = register(ledger, 7)
-    const oldOtlp = register(ledger, 8)
-    for (const id of ['local', legacy, oldOtlp]) ledger.commit(page(ledger.checkpoint(id), 1, [row(1)]))
-    const before = ledger.checkpoint('local')
-    ledger.db.exec(`DROP INDEX source_by_endpoint;
-      ALTER TABLE sources DROP COLUMN endpoint;
-      ALTER TABLE sources DROP COLUMN gateway_key;
-      CREATE TABLE credentials (digest TEXT PRIMARY KEY, source_id TEXT NOT NULL REFERENCES sources(id),
-        slot TEXT NOT NULL CHECK (slot IN ('current', 'pending')), verified INTEGER NOT NULL DEFAULT 0,
-        UNIQUE (source_id, slot)) STRICT;
-      PRAGMA user_version = ${version};`)
-    if (version === 2) {
-      ledger.db.exec("ALTER TABLE sources ADD COLUMN transport TEXT NOT NULL DEFAULT 'legacy' CHECK (transport IN ('local', 'legacy', 'otlp'))")
-      ledger.db.run("UPDATE sources SET transport = 'local' WHERE id = 'local'")
-      ledger.db.run("UPDATE sources SET transport = 'otlp' WHERE id = ?", [oldOtlp])
-    }
-    ledger.db.run("INSERT INTO credentials (digest, source_id, slot) VALUES (?, ?, 'current')", ['a'.repeat(64), oldOtlp])
-    ledger.db.exec(`CREATE TRIGGER fixture_migration_failure BEFORE DELETE ON sources
-      BEGIN SELECT RAISE(ABORT, 'fixture migration failure'); END;`)
-    ledger.db.close()
-    ledger = undefined
-    expect(() => openCenterLedger(path)).toThrow('fixture migration failure')
-    const raw = new Database(path)
-    try {
-      expect(raw.query('PRAGMA user_version').get()).toEqual({ user_version: version })
-      expect(raw.query('SELECT source_id FROM usage_rows').all()).toHaveLength(3)
-      expect(raw.query('SELECT source_id FROM credentials').all()).toEqual([{ source_id: oldOtlp }])
-      raw.exec('DROP TRIGGER fixture_migration_failure')
-    } finally {
-      raw.close()
-    }
-    ledger = openCenterLedger(path)
-    expect(ledger.db.query('PRAGMA user_version').get()).toEqual({ user_version: 3 })
-    expect(ledger.db.query('SELECT source_id FROM usage_rows').all()).toEqual([{ source_id: 'local' }])
-    expect(ledger.getSources()).toMatchObject([{ id: 'local' }])
-    expect(ledger.getSources()).toHaveLength(1)
-    expect(ledger.checkpoint('local')).toMatchObject({ centerId: before.centerId, cursor: before.cursor,
-      phase: before.phase, lastSyncedAt: before.lastSyncedAt })
-    expect(() => ledger!.db.query('SELECT * FROM credentials').all()).toThrow()
-    const remote = register(ledger, 7)
-    ledger.commit(page(ledger.checkpoint(remote), 1, [row(1)]))
-    ledger.db.close()
-    ledger = undefined
-    ledger = openCenterLedger(path)
-    expect(ledger.checkpoint(remote).cursor).toBe('fixture-cursor-1')
-    expect(visibleRows(ledger, remote)).toHaveLength(1)
-  } finally {
-    ledger?.db.close()
-    const target = await realpath(directory)
-    if (dirname(target) !== root || !basename(target).startsWith('mpu-center-ledger-')) throw new Error('unexpected test directory')
-    await rm(target, { recursive: true })
-  }
+    expect(() => openCenterLedger(path)).toThrow('ledger_missing')
+    expect(await Bun.file(path).exists()).toBe(false)
+    const old = new Database(path, { create: true })
+    old.exec(`PRAGMA user_version = 3; CREATE TABLE old_data (value TEXT); INSERT INTO old_data VALUES ('keep');`)
+    old.close()
+    const before = await Bun.file(path).arrayBuffer()
+    expect(() => openCenterLedger(path)).toThrow('ledger_version_unsupported')
+    expect(await Bun.file(path).arrayBuffer()).toEqual(before)
+    const freshPath = join(directory, 'fresh.sqlite')
+    const fresh = createCenterLedger(freshPath)
+    const id = fresh.centerId
+    fresh.db.close()
+    const reopened = openCenterLedger(freshPath)
+    try { expect(reopened.centerId).toBe(id) } finally { reopened.db.close() }
+  } finally { await rm(directory, { recursive: true, force: true }) }
 })

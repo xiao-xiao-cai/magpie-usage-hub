@@ -4,19 +4,91 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>用量概览 · Magpie Usage Hub</title>
+  <title>Magpie Usage Hub</title>
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="shared.css">
+  <link rel="stylesheet" href="configuration.css">
   <script defer src="_magpie/bridge.js"></script>
+  <script defer src="options.js"></script>
   <script defer src="entry.js"></script>
 </head>
-<body><main class="workspace" aria-label="用量概览">
-  <p id="loading-message" class="sr-only" role="status">正在读取用量…</p>
-  <div id="loading-preview" aria-hidden="true">
-    <div class="page-toolbar"><span class="loading-tools"></span></div>
-    <div class="loading-stats"><i></i><i></i><i></i><i></i></div>
-    <div class="loading-trend"></div>
-  </div>
-  <a href="settings.html" id="settings-link" hidden>中心设置</a>
+<body><main class="workspace config-workspace" aria-label="Magpie Usage Hub">
+  <p id="loading-message" class="feedback" role="status">正在读取插件配置…</p>
+  <a class="quiet" href="settings.html" id="settings-link" hidden>中心设置</a>
+  <section id="role-panel" class="role-selection" hidden aria-labelledby="role-title">
+    <form id="role-form" class="panel role-card">
+      <h1 id="role-title" tabindex="-1">选择此设备的角色</h1>
+      <div class="role-options" role="group" aria-labelledby="role-title">
+        <label class="role-option">
+          <input type="radio" name="device-role" value="center" aria-labelledby="center-role-name" aria-describedby="center-role-description" required>
+          <span>
+            <span id="center-role-name" class="role-name">中心</span>
+            <small id="center-role-description">接收来源上报，查看各设备的用量。</small>
+          </span>
+        </label>
+        <label class="role-option">
+          <input type="radio" name="device-role" value="source" aria-labelledby="source-role-name" aria-describedby="source-role-description" required>
+          <span>
+            <span id="source-role-name" class="role-name">来源</span>
+            <small id="source-role-description">读取本机 Magpie 用量并上报给中心。</small>
+          </span>
+        </label>
+      </div>
+      <div class="config-actions">
+        <a class="quiet" href="index.html" id="cancel-role" hidden>取消</a>
+        <button type="submit" class="primary" id="continue-role" disabled>继续</button>
+      </div>
+      <p id="role-feedback" class="feedback" role="status" hidden></p>
+    </form>
+    <dl class="role-guide">
+      <dt>中心</dt>
+      <dd>管理接入设备，按设备、时段和模型查看用量与费用。</dd>
+      <dt>来源</dt>
+      <dd>粘贴接入码连接中心，自动上报本机历史和新增用量。</dd>
+    </dl>
+  </section>
+  <section id="source-panel" class="config-group" hidden aria-labelledby="source-title">
+    <header class="config-group-head">
+      <h1 class="group-label" id="source-title" tabindex="-1">来源配置</h1>
+      <a href="?role=choose" id="source-role-link" class="quiet">返回角色选择</a>
+    </header>
+    <section class="panel config-card" id="source-report-card" aria-labelledby="source-report-title" hidden>
+      <header class="toolbar">
+        <h2 class="section-heading" id="source-report-title">上报状态</h2>
+        <button id="refresh-source-config" class="refresh-icon" type="button" aria-label="刷新上报状态" title="刷新上报状态">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+        </button>
+      </header>
+      <dl class="config-rows">
+        <div class="config-row"><dt>上报中心</dt><dd><code id="source-report-address">—</code></dd></div>
+        <div class="config-row"><dt>当前状态</dt><dd><span id="source-report-state" class="status-text" role="status">正在读取…</span></dd></div>
+        <div class="config-row"><dt>最近检查</dt><dd id="source-report-attempt">—</dd></div>
+        <div class="config-row"><dt>最近追平</dt><dd id="source-report-synced">—</dd></div>
+      </dl>
+      <p id="source-report-hint" class="config-card-body feedback" role="status" hidden></p>
+      <p id="source-report-cleanup" class="config-card-body feedback" role="status" hidden></p>
+    </section>
+    <form id="source-form" class="panel config-card">
+      <h2 id="source-enrollment-title" class="config-card-title section-heading" hidden>接入配置</h2>
+      <div id="source-enrollment-row" class="form-field config-row" hidden>
+        <div><label for="enrollment-code">接入码</label><small id="enrollment-help">从中心的来源管理复制接入码。接入码 10 分钟内有效。</small></div>
+        <input id="enrollment-code" type="password" aria-describedby="enrollment-help" maxlength="1024" placeholder="粘贴中心提供的接入码" autocomplete="off" spellcheck="false" required>
+      </div>
+      <dl id="source-preview" class="config-rows" hidden>
+        <div class="config-row"><dt>将连接到</dt><dd><code id="source-preview-address" role="status">—</code></dd></div>
+      </dl>
+      <div id="source-enrollment-actions" class="config-card-body config-actions" hidden>
+        <button id="save-source" class="primary" type="submit" disabled>保存并连接</button>
+      </div>
+      <p id="source-feedback" class="config-card-body feedback" role="status" hidden></p>
+    </form>
+  </section>
+  <dialog id="switch-confirm" class="panel" aria-labelledby="switch-title" aria-describedby="switch-description">
+    <h2 id="switch-title">切换为来源</h2>
+    <p id="switch-description">切换后，此设备停止接收上报。<span id="switch-ledger-present" hidden>中心账本将保留 7 天，期间切回中心可恢复。到期将删除账本及同步进度。</span><span id="switch-ledger-unknown" hidden>暂时无法核对中心账本。若已有账本，切换后将保留 7 天，随后清理。</span></p>
+    <form method="dialog" class="config-actions">
+      <button class="quiet" type="button" value="cancel" autofocus>取消</button><button class="primary" type="button" value="confirm">确认切换</button>
+    </form>
+  </dialog>
 </main></body>
 </html>

@@ -63,6 +63,52 @@
 .config-switch input:disabled + span { opacity: .55; cursor: default; }
 .config-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 
+#source-report-card > .toolbar { justify-content: space-between; }
+#source-report-card > .config-rows, #source-preview { border-block-start: 1px solid var(--line-2); }
+#source-panel .feedback { margin: 0; font-size: var(--text-secondary); overflow-wrap: anywhere; }
+
+.config-workspace:has(> .role-selection:not([hidden])) { padding: 16px; }
+.role-selection {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto minmax(min-content, 1fr);
+  align-items: start;
+  inline-size: min(100%, 360px);
+  block-size: calc(100vh - 32px);
+  margin-inline: auto;
+}
+.role-card { grid-row: 2; padding: 16px; }
+.role-card h1 { margin: 0 0 12px; font-size: 15px; font-weight: 600; text-align: center; }
+.role-card h1:focus { outline: none; }
+.role-options { display: grid; gap: 8px; }
+.role-option {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  cursor: pointer;
+}
+.role-option:hover { background: var(--pill); }
+.role-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.role-option input { margin: 2px 0 0; accent-color: var(--accent); }
+.role-name { display: block; font-weight: 600; }
+.role-option small { display: block; margin-block-start: 2px; color: var(--fg-2); font-size: var(--text-secondary); }
+.role-card .config-actions { justify-content: center; margin-block-start: 12px; }
+.role-guide {
+  grid-row: 3;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 8px;
+  margin: 8px 0 0;
+  padding-block-end: 16px;
+  color: var(--control-fg);
+  font-size: var(--text-secondary);
+}
+.role-guide dt { color: var(--fg-2); font-weight: 600; }
+.role-guide dd { margin: 0; }
+
 @container (max-width: 520px) {
   .config-row { grid-template-columns: minmax(0, 1fr) minmax(0, 50%); gap: 4px 8px; }
   .config-row:is(.form-field, :has(> .config-switch)) { grid-template-columns: minmax(0, 1fr); }
@@ -136,3 +182,8 @@
   #settings-saved:not(:empty) { animation: settings-saved-in .2s cubic-bezier(.2, .8, .2, 1); }
   @keyframes settings-saved-in { from { opacity: 0; } }
 }
+
+dialog.panel { max-inline-size: min(29rem, calc(100% - 32px)); color: var(--fg); }
+dialog.panel::backdrop { background: rgb(0 0 0 / 30%); }
+dialog.panel h2 { margin-block: 0 6px; font-size: var(--text-body); }
+dialog.panel .config-actions { justify-content: flex-end; }

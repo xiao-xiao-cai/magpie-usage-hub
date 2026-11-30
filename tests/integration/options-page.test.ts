@@ -32,10 +32,10 @@ type PageOptions = {
 const source = readFileSync(new URL('../../page/options.js', import.meta.url), 'utf8')
 const page = runInNewContext(`${source}\nusageHubOptions`, { crypto, URL, URLSearchParams, Intl }) as PageOptions
 const revisionOne = '11111111-1111-4111-8111-111111111111'
-const settings = { enabled: true, centerGatewayUrl: 'http://127.0.0.1:3425/',
+const settings = { ingestHost: '', ingestPort: 3494, centerGatewayUrl: 'http://127.0.0.1:3425/',
   sourceAllowedCidrs: '', timeZone: 'Asia/Shanghai', requestTimeoutSec: 30,
 }
-const original = { ...settings, collectionMode: 'otlp', role: 'center', configRevision: revisionOne }
+const original = { schema: 2, enabled: true, center: settings, role: 'center', configRevision: revisionOne }
 const configuration = readFileSync(new URL('../../page/configuration.js', import.meta.url), 'utf8')
 
 async function settingsPage() {
@@ -58,7 +58,7 @@ async function settingsPage() {
     if (!controls.has(id)) controls.set(id, new Control())
     return controls.get(id)!
   }
-  let stored: Options = { ...original }
+  let stored: typeof original = structuredClone(original)
   const writes: Options[] = []
   const writeTimes: number[] = []
   let beforeWrite: (() => Promise<unknown>) | undefined
@@ -72,12 +72,13 @@ async function settingsPage() {
   let clock = 0
   runInNewContext(configuration, {
     usageHubOptions: page,
+    location: { href: "https://usage.example.com/plugins/fixture/settings.html" },
     document: { getElementById: control, createElement: () => new Control() },
     window: {
       location: { href: `https://usage.example.com/plugins/fixture/settings.html?${back}`, assign: (url: string) => navigations.push(url) },
       magpie: { service, options: {
         async get() { await beforeRead?.(); return { ...stored } },
-        async set(next: Options) { writes.push(next); writeTimes.push(clock); await beforeWrite?.(); stored = next; await afterWrite?.() },
+        async set(next: Options) { writes.push(next); writeTimes.push(clock); await beforeWrite?.(); stored = next as typeof original; await afterWrite?.() },
       } },
     },
     Event, URL, performance: { now: () => clock },
@@ -138,15 +139,16 @@ function harness(initial: Options = original) {
 }
 
 describe('plugin Options page', () => {
-  test('defaults to local collection and validates its gateway and the remote allowlist', () => {
-    const defaults = { ...settings, centerGatewayUrl: '', requestTimeoutSec: '30' }
+  test('validates the center listen address, CIDRs and local gateway before saving', () => {
+    const defaults = { ...settings, reportUrl: '', centerGatewayUrl: '', requestTimeoutSec: '30', ingestPort: '3494' }
     expect(page.settingsView({})).toEqual(defaults)
-    expect(page.settingsView({ collectionMode: 'pull', role: 'center', enabled: true })).toMatchObject({ enabled: false })
     expect(page.settingsView(original)).toEqual({ ...defaults, centerGatewayUrl: settings.centerGatewayUrl })
-    const draft = { ...settings, centerGatewayUrl: 'http://[::1]:3425', sourceAllowedCidrs: '10.0.0.5/32  fd00::5/128', requestTimeoutSec: 60 }
-    expect(page.settingsPatch(draft)).toEqual({ ...draft, collectionMode: 'native', role: 'center', centerGatewayUrl: 'http://[::1]:3425/',
-      sourceAllowedCidrs: '10.0.0.5/32,fd00::5/128' })
-    expect(page.settingsPatch({ ...draft, centerGatewayUrl: '' }).centerGatewayUrl).toBeUndefined()
+    const draft = { ...settings, reportUrl: 'https://10.0.0.2:443', centerGatewayUrl: 'http://[::1]:3425', ingestHost: '10.0.0.2',
+      sourceAllowedCidrs: '10.0.0.5/32  fd00::5/128', requestTimeoutSec: 60 }
+    expect(page.settingsPatch(draft)).toEqual({ schema: 2, enabled: true, role: 'center', center: {
+      ...draft, reportUrl: 'https://10.0.0.2/', centerGatewayUrl: 'http://[::1]:3425/', sourceAllowedCidrs: '10.0.0.5/32,fd00::5/128',
+    } })
+    expect(page.settingsPatch({ ...draft, centerGatewayUrl: '' }).center).not.toHaveProperty('centerGatewayUrl')
     for (const sourceAllowedCidrs of ['127.0.0.1/32', '10.0.0.0/7', '10.0.0.0/33', '10.0.0.0/032', '10.0.0.5', 'fd00::/6', 'fe80::/64',
       '172.15.0.0/16', '100.128.0.0/24', '192.0.2.2/32', 'fd00::/129', '10.0.0.5/32,']) {
       expect(() => page.settingsPatch({ ...draft, sourceAllowedCidrs })).toThrow(/私网 CIDR 范围/)
@@ -159,22 +161,6 @@ describe('plugin Options page', () => {
       expect(() => page.settingsPatch({ ...draft, requestTimeoutSec: timeout })).toThrow(/1 至 120/)
     }
     expect(() => page.settingsPatch({ ...draft, timeZone: 'Fixture/Unknown' })).toThrow(/时区/)
-  })
-
-  test('uses saved center values on upgrade and confirms a native settings write', async () => {
-    const legacyCenter = { ...original, collectionMode: 'push', centerGatewayUrl: 'http://127.0.0.1:3567/',
-      ingestHost: '0.0.0.0', ingestPort: 4318, timeZone: 'UTC', requestTimeoutSec: 10,
-    }
-    const view = page.settingsView(legacyCenter)
-    expect(view).toEqual({ ...settings, centerGatewayUrl: legacyCenter.centerGatewayUrl,
-      timeZone: 'UTC', requestTimeoutSec: '10',
-    })
-    const patch = page.settingsPatch({ ...view, requestTimeoutSec: 10 })
-    const ui = harness(legacyCenter)
-    await ui.refresh()
-    await ui.submit(patch)
-    expect(ui.last).toMatchObject({ result: 'confirmed', saved: { ...patch, collectionMode: 'native' } })
-    expect(page.settingsView(ui.last.saved!)).toEqual(view)
   })
 
   test('opens the service root before navigating to the requested dashboard', () => {
@@ -216,22 +202,18 @@ describe('plugin Options page', () => {
     expect(page.sourceFragment('#source=local&endpoint=fixture')).toBe('#source=local')
   })
 
-  test('merges retained settings and can enable or stop the service through confirmed readbacks', async () => {
-    const legacy = { enabled: true, role: 'center', ingestKeyFile: '/fixture/old-key.json', configRevision: revisionOne }
-    const ui = harness(legacy)
+  test('preserves each saved role configuration when switching roles', async () => {
+    const ui = harness()
     await ui.refresh()
-    ui.update({ customUse: { enabled: true } })
-    for (const enabled of [true, false]) {
-      const draft = { ...settings, enabled, requestTimeoutSec: 45 }
-      const patch = page.settingsPatch(draft)
-      await ui.submit(patch)
-      const savedRevision = ui.last.saved?.configRevision
-      expect(ui.last).toMatchObject({ result: 'confirmed',
-        saved: { ...legacy, ...patch, customUse: { enabled: true }, configRevision: savedRevision },
-      })
-      expect(page.revision(savedRevision)).toBe(String(savedRevision))
-      expect(savedRevision).not.toBe(revisionOne)
-    }
+    await ui.submit({ role: 'source', source: {} })
+    expect(ui.last).toMatchObject({ result: 'confirmed', saved: { role: 'source', center: settings, source: {} } })
+    await ui.refresh()
+    expect(ui.last.saved?.role).toBe('source')
+    await ui.submit({ source: { enrollmentFile: 'fixture.json' } })
+    expect(ui.last).toMatchObject({ result: 'confirmed', saved: { role: 'source', center: settings, source: { enrollmentFile: 'fixture.json' } } })
+    await ui.submit({ role: 'center' })
+    expect(ui.last).toMatchObject({ result: 'confirmed', saved: { role: 'center', center: settings, source: { enrollmentFile: 'fixture.json' } } })
+    expect(ui.last.saved?.configRevision).not.toBe(revisionOne)
   })
 
   test('retains a center address draft when another window changes the timeout', async () => {
@@ -242,21 +224,21 @@ describe('plugin Options page', () => {
       expect(url.searchParams.get('to')).toBe(tab)
       expect(url.searchParams.get('back')).toBe('?view=details&period=30d&chart=line&sourceId=local&model=')
     }
-    ui.update({ requestTimeoutSec: 60, configRevision: page.createId() })
+    ui.update({ center: { ...settings, requestTimeoutSec: 60 }, configRevision: page.createId() })
     ui.edit('centerGatewayUrl', 'http://127.0.0.1:3456/')
     await Bun.sleep(0)
     expect(control('rebase-options').hidden).toBe(false)
-    expect(ui.stored.centerGatewayUrl).toBe(original.centerGatewayUrl)
+    expect(ui.stored.center.centerGatewayUrl).toBe(settings.centerGatewayUrl)
     expect(control('settings-saved').textContent).toBe('')
     control('rebase-options').dispatchEvent(new Event('click'))
     expect(control('centerGatewayUrl').value).toBe('http://127.0.0.1:3456/')
     expect(control('requestTimeoutSec').value).toBe('60')
     control('retry-save').dispatchEvent(new Event('click'))
     await Bun.sleep(0)
-    expect(ui.stored).toMatchObject({ centerGatewayUrl: 'http://127.0.0.1:3456/', requestTimeoutSec: 60 })
+    expect(ui.stored).toMatchObject({ center: { centerGatewayUrl: 'http://127.0.0.1:3456/', requestTimeoutSec: 60 } })
     ui.edit('centerGatewayUrl', '')
     await Bun.sleep(0)
-    expect(ui.stored.centerGatewayUrl).toBeUndefined()
+    expect(ui.stored.center.centerGatewayUrl).toBeUndefined()
   })
 
   test('commits validated edits in order and keeps later typing out of a queued write', async () => {
@@ -280,7 +262,7 @@ describe('plugin Options page', () => {
     gate.resolve()
     await Bun.sleep(0)
     expect(ui.writes).toHaveLength(2)
-    expect(ui.stored).toMatchObject({ requestTimeoutSec: 31, timeZone: 'UTC' })
+    expect(ui.stored).toMatchObject({ center: { requestTimeoutSec: 31, timeZone: 'UTC' } })
     expect(control('timeZone').value).toBe('Asia/Tokyo')
     control('timeZone').dispatchEvent(new Event('change'))
     control('timeZone').dispatchEvent(new Event('change'))
@@ -291,7 +273,7 @@ describe('plugin Options page', () => {
     await Bun.sleep(0)
     expect(ui.writes).toHaveLength(3)
     expect(ui.writeTimes).toEqual([0, 1000, 2000])
-    expect(ui.stored.timeZone).toBe('Asia/Tokyo')
+    expect(ui.stored.center.timeZone).toBe('Asia/Tokyo')
     expect(control('revision-value').textContent).toBe(ui.stored.configRevision as string)
     expect(control('settings-message').textContent).toBe('')
     expect(control('settings-saved').textContent).toBe('已保存')
@@ -328,25 +310,25 @@ describe('plugin Options page', () => {
     const rejected = harness()
     await rejected.refresh()
     rejected.failWrite()
-    await rejected.submit({ requestTimeoutSec: 20 })
+    await rejected.submit({ center: { ...settings, requestTimeoutSec: 20 } })
     expect(rejected.last).toMatchObject({ result: 'write_failed', saved: original, writing: false, pending: false })
 
     const different = harness()
     await different.refresh()
-    different.afterWrite(() => different.update({ requestTimeoutSec: 40 }))
-    await different.submit({ requestTimeoutSec: 20 })
-    expect(different.last).toMatchObject({ result: 'readback_mismatch', saved: original, differences: ['网关请求超时'] })
+    different.afterWrite(() => different.update({ center: { ...settings, requestTimeoutSec: 40 } }))
+    await different.submit({ center: { ...settings, requestTimeoutSec: 20 } })
+    expect(different.last).toMatchObject({ result: 'readback_mismatch', saved: original, differences: ['中心设置'] })
   })
 
   test('retries a failed readback with a single write', async () => {
     const ui = harness()
     await ui.refresh()
     ui.afterWrite(() => ui.nextRead(async () => { throw new Error('synthetic readback error') }))
-    await ui.submit({ requestTimeoutSec: 20 })
+    await ui.submit({ center: { ...settings, requestTimeoutSec: 20 } })
     expect(ui.last).toMatchObject({ result: 'readback_failed', saved: original, pending: true })
-    await ui.submit({ requestTimeoutSec: 20 })
+    await ui.submit({ center: { ...settings, requestTimeoutSec: 20 } })
     await ui.refresh()
-    expect(ui.last).toMatchObject({ result: 'confirmed', saved: { requestTimeoutSec: 20 }, pending: false })
+    expect(ui.last).toMatchObject({ result: 'confirmed', saved: { center: { requestTimeoutSec: 20 } }, pending: false })
     expect(ui.writes).toHaveLength(1)
   })
 
@@ -356,7 +338,7 @@ describe('plugin Options page', () => {
     ui.edit('requestTimeoutSec', '31')
     await Bun.sleep(0)
     expect(ui.writes).toHaveLength(1)
-    expect(ui.stored.requestTimeoutSec).toBe(31)
+    expect(ui.stored.center.requestTimeoutSec).toBe(31)
     expect(ui.control('settings-saved').textContent).toBe('已保存')
   })
 

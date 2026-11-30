@@ -1,7 +1,7 @@
 const byId = id => document.getElementById(id)
 const queryToken = document.querySelector('meta[name="usage-query-token"]')?.content
 const host = window.usageHubHost
-const { compactCount, cost, duration, createTimeFormats } = window.usageHubFormat
+const { compactCount, cost, duration, createTimeFormats, createRangeClock } = window.usageHubFormat
 let number = new Intl.NumberFormat('zh-CN')
 const viaNames = { through: '网关', direct: '本机会话' }
 const callsNotes = { through: '按设备账本汇总原生网关请求', conversation: '按设备账本汇总原生会话请求', all: '全部分项，同次业务调用可能重叠' }
@@ -32,6 +32,7 @@ let retryTimer
 let retryRange
 let pageState
 let timeFormats
+let rangeClock
 let chartPoints = []
 let selectedPoint = 0
 let openPicker
@@ -50,8 +51,6 @@ const timestamp = usageHubOptions.dashboardTimestamp
 function validRange(from, to) { return timestamp(from) < timestamp(to) }
 
 if (state.period === 'custom' && !validRange(state.from, state.to)) state.period = '7d'
-byId('from').value = validRange(state.from, state.to) ? state.from : ''
-byId('to').value = validRange(state.from, state.to) ? state.to : ''
 setOptions('via', Object.entries(scopeNames), state.via)
 setOptions('bucket', [['auto', '自动'], ['hour', '按小时'], ['day', '按日']], state.bucket)
 setOptions('source', [['', '全部来源']], '')
@@ -74,6 +73,9 @@ function updateNavigation() {
   for (const [group, options] of [['view', ['overview', 'details']], ['period', periods], ['metric', metrics], ['chart', chartStyles]]) {
     for (const option of options) byId(`${group}-${option}`).setAttribute('aria-pressed', String(state[group] === option))
   }
+  const customLabel = state.period === 'custom' && rangeClock ? describeCustomRange() : '自定义'
+  byId('custom-period-label').textContent = customLabel
+  byId('period-custom').title = customLabel
   byId('overview').hidden = state.view !== 'overview'
   byId('rows-section').hidden = state.view !== 'details'
   byId('model-field').hidden = state.view !== 'details'
@@ -212,13 +214,15 @@ function setOptions(id, items, value) {
   byId(`${id}-value`).textContent = items.find(([key]) => key === value)?.[1] ?? items[0][1]
 }
 
-function placePopup(popup, anchor, scrollable) {
+function placePopup(popup, anchor, heightLimit) {
   const anchorBox = anchor.getBoundingClientRect()
   const viewport = document.documentElement
   const above = anchorBox.top - 8
   const below = viewport.clientHeight - anchorBox.bottom - 8
-  if (scrollable) popup.style.maxWidth = `${viewport.clientWidth - 16}px`
-  if (scrollable) popup.style.maxHeight = `${Math.max(0, Math.min(256, Math.max(above, below)))}px`
+  if (heightLimit !== undefined) {
+    popup.style.maxWidth = `${viewport.clientWidth - 16}px`
+    popup.style.maxHeight = `${Math.max(0, Math.min(heightLimit, Math.max(above, below) - 4))}px`
+  }
   const { width, height } = popup.getBoundingClientRect()
   const top = below < height && above > below ? anchorBox.top - height - 4 : anchorBox.bottom + 4
   popup.style.left = `${Math.max(8, Math.min(anchorBox.left, viewport.clientWidth - width - 8))}px`
@@ -255,6 +259,7 @@ function chooseOption(index) {
 }
 
 function showPicker(button) {
+  closeRangePicker()
   closePicker()
   hideExactTooltip()
   openPicker = button
@@ -271,7 +276,7 @@ function showPicker(button) {
   button.setAttribute('aria-expanded', 'true')
   pickerOptions.hidden = false
   pickerOptions.style.minWidth = `${Math.min(160, document.documentElement.clientWidth - 16)}px`
-  placePopup(pickerOptions, button, true)
+  placePopup(pickerOptions, button, 256)
   pickerOptions.focus({ preventScroll: true })
   activateOption(items.findIndex(([key]) => key === button.value))
 }
@@ -283,7 +288,7 @@ function hideExactTooltip() {
 
 function showExactTooltip(event) {
   const anchor = event.target.closest?.('[data-exact]')
-  if (!anchor || anchor === tooltipAnchor || openPicker) return
+  if (!anchor || anchor === tooltipAnchor || openPicker || rangeDraft) return
   tooltipAnchor = anchor
   exactTooltip.textContent = anchor.getAttribute('data-exact')
   exactTooltip.hidden = false
@@ -704,7 +709,7 @@ function render() {
   compactValue(byId('kpi-reasoning'), published ? totals.reasoning : null, '推理 Token')
   compactValue(byId('kpi-calls'), published ? totals.calls : null, '计量次数', String)
   byId('calls-note').textContent = callsNotes[usage.via]
-  byId('range-label').textContent = `${scopeNames[usage.via]} · ${formatRange(usage.range.from, usage.range.to)}`
+  byId('range-label').textContent = formatRange(usage.range.from, usage.range.to)
   const readAt = byId('read-at')
   const readInstant = Date.parse(usage.readAt)
   readAt.dateTime = usage.readAt
@@ -870,6 +875,12 @@ async function refresh(startupRetries = 0, pinnedRange) {
     usage = { ...data, sources, key, readAt: new Date().toISOString(), grain: bucket, via: state.via,
       hourLimited: requestedGrain === 'hour' && bucket === 'day', trendLimited: !bucket }
     timeFormats = nextTimeFormats
+    if (rangeTimeZone !== data.range.timeZone) {
+      closeRangePicker(true)
+      rangeTimeZone = data.range.timeZone
+      rangeClock = createRangeClock(rangeTimeZone)
+      rangeButton.disabled = false
+    }
     const missingSource = state.sourceId && !sources.some(source => source.id === state.sourceId)
     if (missingSource) { state.sourceId = ''; state.model = null }
     if (!pinnedRange || missingSource) resetRows()
@@ -897,15 +908,8 @@ async function refresh(startupRetries = 0, pinnedRange) {
   }
 }
 
-for (const period of periods) byId(`period-${period}`).addEventListener('click', () => {
-  byId('range-error').textContent = ''
-  byId('custom-range').hidden = period !== 'custom'
-  byId('period-custom').setAttribute('aria-expanded', String(period === 'custom'))
-  if (period === 'custom') {
-    if (!byId('from').value && usage) { byId('from').value = usage.range.from; byId('to').value = usage.range.to }
-    byId('from').focus()
-    return
-  }
+for (const period of periods.slice(0, -1)) byId(`period-${period}`).addEventListener('click', () => {
+  closeRangePicker()
   if (state.period === period) return
   state.period = period
   state.detailFrom = state.detailTo = ''
@@ -913,26 +917,246 @@ for (const period of periods) byId(`period-${period}`).addEventListener('click',
   void refresh()
 })
 
-function applyCustomRange(event) {
-  event.preventDefault()
-  const from = byId('from').value.trim()
-  const to = byId('to').value.trim()
-  if (!validRange(from, to)) { byId('range-error').textContent = '请填写含时区的有效起止时间，结束须晚于开始，时间精度最多为毫秒。'; return }
+const rangeButton = byId('period-custom')
+const rangePopover = byId('custom-range')
+const rangeDays = byId('range-days')
+const rangeFromTime = byId('range-from-time')
+const rangeToTime = byId('range-to-time')
+const recentHoursInput = byId('recent-hours')
+const rangeError = byId('range-error')
+const rangeDayMs = 86_400_000
+const rangeHourMs = 3_600_000
+const rangeDate = new Intl.DateTimeFormat('zh-CN', { timeZone: 'UTC', year: 'numeric', month: 'long', day: 'numeric' })
+const rangeMonth = new Intl.DateTimeFormat('zh-CN', { timeZone: 'UTC', year: 'numeric', month: 'long' })
+const monthDay = new Intl.DateTimeFormat('zh-CN', { timeZone: 'UTC', month: 'short', day: 'numeric' })
+const rangeShortcuts = [
+  ['range-yesterday', today => [today - rangeDayMs, today - rangeDayMs]],
+  ['range-this-month', today => [monthStart(today), today]],
+  ['range-last-month', today => [monthStart(today, -1), monthStart(today) - rangeDayMs]],
+  ['range-90d', today => [today - 89 * rangeDayMs, today]],
+]
+let rangeDraft
+let rangeTimeZone
+let recentHours = 0
+rangeButton.disabled = true
+
+const dayStart = wall => Math.floor(wall / rangeDayMs) * rangeDayMs
+const wallClock = wall => new Date(wall).toISOString().slice(11, 16)
+
+function monthStart(day, adjustment = 0) {
+  const date = new Date(day)
+  return date.setUTCMonth(date.getUTCMonth() + adjustment, 1)
+}
+
+function selectedRangeDays() {
+  const from = rangeClock.wall(timestamp(state.from))
+  const to = rangeClock.wall(timestamp(state.to))
+  const lastDay = dayStart(rangeClock.wall(timestamp(state.to) - 1))
+  return { from: dayStart(from), to: lastDay, fromTime: wallClock(from), toTime: dayStart(to) === lastDay ? wallClock(to) : '24:00' }
+}
+
+function describeCustomRange() {
+  if (recentHours) return `近 ${recentHours} 小时`
+  const { from, to, fromTime, toTime } = selectedRangeDays()
+  const today = rangeClock.wall(Date.now())
+  const dayName = day => new Date(day).getUTCFullYear() === new Date(today).getUTCFullYear() ? monthDay.format(day) : rangeDate.format(day)
+  const start = dayName(from)
+  const end = dayName(to)
+  if (fromTime === '00:00' && toTime === '24:00') return from === to ? start : `${start} – ${end}`
+  return `${start} ${fromTime} – ${from === to ? '' : `${end} `}${toTime}`
+}
+
+function closeRangePicker(restoreFocus = false) {
+  if (!rangeDraft) return
+  rangeDraft = undefined
+  rangePopover.hidden = true
+  rangeButton.setAttribute('aria-expanded', 'false')
+  if (restoreFocus) rangeButton.focus({ preventScroll: true })
+}
+
+function placeRangePicker() {
+  placePopup(rangePopover, rangeButton, Infinity)
+}
+
+function drawRangeMonth(focusedDay, moveFocus = false) {
+  const { month, today, first, selection } = rangeDraft
+  const nextMonth = monthStart(month, 1)
+  byId('range-month').textContent = rangeMonth.format(month)
+  byId('range-prev').disabled = new Date(month).getUTCFullYear() <= 1 && new Date(month).getUTCMonth() === 0
+  byId('range-next').disabled = nextMonth > today
+  byId('range-hint').textContent = first === null ? '先选第一天，再选最后一天' : '再选最后一天'
+  const last = Math.min(today, nextMonth - rangeDayMs)
+  const focusDay = Math.max(month, Math.min(focusedDay, last))
+  const leading = (new Date(month).getUTCDay() + 6) % 7
+  const cells = Array.from({ length: leading }, () => element('span'))
+  let focusButton
+  for (let day = month; day < nextMonth; day += rangeDayMs) {
+    const button = element('button', String(new Date(day).getUTCDate()))
+    const endpoint = first === null ? day === selection?.from || day === selection?.to : day === first
+    const between = first === null && day > selection?.from && day < selection?.to
+    button.type = 'button'
+    button.disabled = day > today
+    button.tabIndex = day === focusDay ? 0 : -1
+    button.setAttribute('data-day', String(day))
+    button.setAttribute('aria-label', rangeDate.format(day))
+    button.setAttribute('aria-pressed', String(endpoint || between))
+    if (day === today) button.setAttribute('aria-current', 'date')
+    button.toggleAttribute('data-endpoint', endpoint)
+    button.toggleAttribute('data-between', between)
+    button.addEventListener('click', () => pickRangeDay(day))
+    cells.push(button)
+    if (day === focusDay) focusButton = button
+  }
+  rangeDays.replaceChildren(...cells)
+  if (moveFocus) focusButton?.focus({ preventScroll: true })
+  placeRangePicker()
+}
+
+function showRangePicker() {
+  if (!rangeClock) return
+  closePicker()
+  hideExactTooltip()
+  const today = dayStart(rangeClock.wall(Date.now()))
+  const original = state.period === 'custom' ? selectedRangeDays() : null
+  const month = monthStart(Math.min(original?.to ?? today, today))
+  rangeDraft = { today, month, first: null, selection: original, original }
+  rangeFromTime.value = original?.fromTime === '00:00' ? '' : original?.fromTime ?? ''
+  rangeToTime.value = original?.toTime === '24:00' ? '' : original?.toTime ?? ''
+  recentHoursInput.value = recentHours ? String(recentHours) : ''
+  byId('apply-hours').hidden = !recentHours
+  byId('apply-clock').hidden = true
+  for (const [id, select] of rangeShortcuts) {
+    const [from, to] = select(today)
+    const selected = original?.from === from && original?.to === to && original.fromTime === '00:00' && original.toTime === '24:00'
+    byId(id).setAttribute('aria-pressed', String(selected))
+  }
+  for (const input of [recentHoursInput, rangeFromTime, rangeToTime]) input.removeAttribute('aria-invalid')
+  rangeError.textContent = ''
+  rangePopover.hidden = false
+  rangeButton.setAttribute('aria-expanded', 'true')
+  drawRangeMonth(original?.to ?? today, true)
+}
+
+function applyCustomRange(from, to, hours = 0) {
+  recentHours = hours
+  closeRangePicker(true)
   Object.assign(state, { period: 'custom', from, to })
   state.detailFrom = state.detailTo = ''
-  byId('range-error').textContent = ''
   updateNavigation()
   void refresh()
 }
 
-const customRange = byId('custom-range')
-const submitCustomRange = () => customRange.dispatchEvent(new Event('submit', { cancelable: true }))
-customRange.addEventListener('submit', applyCustomRange)
-byId('apply-range').addEventListener('click', submitCustomRange)
-for (const field of ['from', 'to']) byId(field).addEventListener('keydown', event => {
-  if (event.key !== 'Enter' || event.isComposing) return
+function rangeInputError(message, input) {
+  rangeError.textContent = message
+  placeRangePicker()
+  if (!input) return
+  input.setAttribute('aria-invalid', 'true')
+  input.focus()
+}
+
+function readRangeTime(day, input, end, preserve) {
+  const value = input.value.trim()
+  let clock = end ? '24:00' : '00:00'
+  if (value && !(end && /^24:?00$/u.test(value))) {
+    const match = /^([01]?\d|2[0-3]):?([0-5]\d)$/u.exec(value)
+    if (!match) return undefined
+    clock = `${match[1].padStart(2, '0')}:${match[2]}`
+  }
+  if (preserve && clock === preserve.clock && day === preserve.day) return preserve.instant
+  const [hours, minutes] = clock.split(':').map(Number)
+  return rangeClock.instant(day + (hours * 60 + minutes) * 60_000, end ? clock === '24:00' : clock === '00:00')
+}
+
+function submitRangeDays(selection, useTimes) {
+  const original = useTimes ? rangeDraft.original : null
+  const from = useTimes
+    ? readRangeTime(selection.from, rangeFromTime, false, original && { day: original.from, clock: original.fromTime, instant: timestamp(state.from) })
+    : rangeClock.instant(selection.from, true)
+  const to = useTimes
+    ? readRangeTime(selection.to, rangeToTime, true, original && { day: original.to, clock: original.toTime, instant: timestamp(state.to) })
+    : rangeClock.instant(selection.to + rangeDayMs, true)
+  if (from === undefined || to === undefined) {
+    const startInvalid = from === undefined
+    rangeInputError(`${startInvalid ? '开始' : '结束'}时间无效。请输入所选日期上有效的时刻，例如 09:30。`, startInvalid ? rangeFromTime : rangeToTime)
+    return
+  }
+  if (from >= to) {
+    rangeInputError('结束须晚于开始。', rangeToTime)
+    return
+  }
+  applyCustomRange(new Date(from).toISOString(), new Date(to).toISOString())
+}
+
+function pickRangeDay(day) {
+  if (rangeDraft.first === null) {
+    rangeDraft.first = day
+    rangeError.textContent = ''
+    drawRangeMonth(day, true)
+    return
+  }
+  rangeDraft.selection = { from: Math.min(day, rangeDraft.first), to: Math.max(day, rangeDraft.first) }
+  rangeDraft.first = null
+  drawRangeMonth(day, true)
+  submitRangeDays(rangeDraft.selection, true)
+}
+
+rangeButton.addEventListener('click', () => rangeDraft ? closeRangePicker(true) : showRangePicker())
+for (const [id, direction] of [['range-prev', -1], ['range-next', 1]]) byId(id).addEventListener('click', () => {
+  rangeDraft.month = monthStart(rangeDraft.month, direction)
+  drawRangeMonth(rangeDraft.month, monthStart(rangeDraft.month, 1) > rangeDraft.today && direction === 1)
+})
+for (const [id, select] of rangeShortcuts) byId(id).addEventListener('click', () => {
+  const [from, to] = select(rangeDraft.today)
+  submitRangeDays({ from, to }, false)
+})
+
+function applyClockTimes() {
+  if (!rangeDraft.selection || rangeDraft.first !== null) rangeInputError('请先选择起止日期。')
+  else submitRangeDays(rangeDraft.selection, true)
+}
+
+function applyRecentHours() {
+  const value = recentHoursInput.value.trim()
+  const hours = Number(value)
+  if (!/^\d{1,3}$/u.test(value) || hours < 1 || hours > 720) {
+    rangeInputError('请输入 1 至 720 的整数小时数。', recentHoursInput)
+    return
+  }
+  const to = Date.now()
+  applyCustomRange(new Date(to - hours * rangeHourMs).toISOString(), new Date(to).toISOString(), hours)
+}
+
+byId('apply-hours').addEventListener('click', applyRecentHours)
+byId('apply-clock').addEventListener('click', applyClockTimes)
+for (const input of [recentHoursInput, rangeFromTime, rangeToTime]) {
+  input.addEventListener('input', () => {
+    input.removeAttribute('aria-invalid')
+    rangeError.textContent = ''
+    if (input === recentHoursInput) byId('apply-hours').hidden = !input.value.trim()
+    else byId('apply-clock').hidden = rangeDraft.selection === null || rangeDraft.first !== null
+    placeRangePicker()
+  })
+  input.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.isComposing) return
+    event.preventDefault()
+    if (input === recentHoursInput) applyRecentHours()
+    else applyClockTimes()
+  })
+}
+rangePopover.addEventListener('keydown', event => {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeRangePicker(true)
+    return
+  }
+  const offset = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[event.key]
+  const day = event.target.getAttribute('data-day')
+  if (!offset || day === null) return
   event.preventDefault()
-  submitCustomRange()
+  const next = Number(day) + offset * rangeDayMs
+  if (next > rangeDraft.today || new Date(next).getUTCFullYear() < 1) return
+  rangeDraft.month = monthStart(next)
+  drawRangeMonth(next, true)
 })
 for (const id of ['via', 'source', 'model', 'bucket']) {
   const button = byId(id)
@@ -956,11 +1180,13 @@ pickerOptions.addEventListener('keydown', event => {
 })
 for (const type of ['pointerdown', 'focusin']) document.addEventListener(type, event => {
   if (openPicker && !openPicker.contains(event.target) && !pickerOptions.contains(event.target)) closePicker()
+  if (rangeDraft && !rangeButton.contains(event.target) && !rangePopover.contains(event.target)) closeRangePicker()
 })
 for (const type of ['pointerover', 'focusin']) document.addEventListener(type, showExactTooltip)
 for (const type of ['pointerout', 'focusout']) document.addEventListener(type, leaveExactTooltip)
 function repositionPopups(event) {
-  if (openPicker && (event.type === 'resize' || !pickerOptions.contains(event.target))) placePopup(pickerOptions, openPicker, true)
+  if (openPicker && (event.type === 'resize' || !pickerOptions.contains(event.target))) placePopup(pickerOptions, openPicker, 256)
+  if (rangeDraft && (event.type === 'resize' || !rangePopover.contains(event.target))) placeRangePicker()
   if (tooltipAnchor) hideExactTooltip()
 }
 document.addEventListener('scroll', repositionPopups, true)
@@ -1038,7 +1264,5 @@ function applyDisplayPreferences() {
 }
 window.addEventListener('usage-display-change', applyDisplayPreferences)
 applyDisplayPreferences()
-byId('custom-range').hidden = state.period !== 'custom'
-byId('period-custom').setAttribute('aria-expanded', String(state.period === 'custom'))
 updateNavigation()
 void refresh(3)

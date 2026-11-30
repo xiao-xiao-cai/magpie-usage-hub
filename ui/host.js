@@ -91,7 +91,7 @@
     return window.usageHubOptions.dashboardSearch(raw)
   }
   const host = { backSearch, visible: true, usageDisplay: { lang: 'zh', chineseUnits: false, rate: 0 } }
-  if (document.getElementById('configuration-workspace') || location.pathname.endsWith('/sources/')) {
+  if (document.getElementById('configuration-workspace') || document.body?.hasAttribute('data-source-service') || location.pathname.endsWith('/sources/')) {
     let nextWriteAt = 0
     host.getOptions = () => call('options.get')
     host.setOptions = async options => {

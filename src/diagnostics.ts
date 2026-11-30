@@ -1,10 +1,17 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { join } from 'node:path'
 import { isRecord } from './center/http.ts'
-import { readManagementToken } from './state/management.ts'
+import { createSourceEnrollment } from './gateway/enrollment.ts'
+import { reportAddress } from './options.ts'
+import { readPageToken } from './state/management.ts'
 import type { SyncPhase } from './sync/protocol.ts'
 
 export const diagnosticPort = 3493
+
+export function readDiagnosticPort(option: unknown): number {
+  const port = typeof option === 'string' && /^[+-]?\d+$/u.test(option.trim()) ? Number(option) : option
+  return typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : diagnosticPort
+}
 
 type DiagnosticFailure = {
   stage: 'source' | 'center' | 'state' | 'options'
@@ -17,7 +24,10 @@ type DiagnosticStatus = {
   loadedRevision: string | null
   appliedRevision: string | null
   phase: 'starting' | 'disabled' | 'migration_required' | 'waiting_lock' | 'ready' | 'retrying' | 'blocked'
-  role: 'center' | null
+  role: 'center' | 'source' | null
+  cleanupAt: string | null
+  cleanupState: 'scheduled' | 'deleted' | 'retrying' | 'identity_changed' | null
+  ledgerPresent: boolean
   syncPhase: SyncPhase | null
   ready: boolean
   collectorPhase: 'starting' | 'ready' | 'retrying' | 'blocked' | null
@@ -34,12 +44,16 @@ type DiagnosticStatus = {
 type DiagnosticUpdate = Partial<Omit<DiagnosticStatus, 'schema' | 'loadedRevision' | 'role'>>
 
 export function createDiagnostics(loadedRevision: string | null, role: DiagnosticStatus['role'] = null) {
+  let centerAddress: string | null = null
   let status: DiagnosticStatus = {
     schema: 'magpie-usage-hub/status-v1',
     loadedRevision,
     appliedRevision: null,
     phase: 'starting',
     role,
+    cleanupAt: null,
+    cleanupState: null,
+    ledgerPresent: false,
     syncPhase: null,
     ready: false,
     collectorPhase: null,
@@ -54,6 +68,19 @@ export function createDiagnostics(loadedRevision: string | null, role: Diagnosti
   }
   return {
     getStatus: () => status,
+    useSourceTarget(origin: URL, lastSyncedAt: string | null = null) {
+      centerAddress = reportAddress(origin)
+      status = { ...status, syncPhase: null, hasMore: false, collectorPhase: 'starting', collectorFailure: null,
+        collectorRetryAt: null, lastPageAt: null, lastSyncedAt }
+    },
+    getSourceStatus() {
+      const { appliedRevision, phase } = status
+      if (role !== 'source') return { role, loadedRevision, appliedRevision, phase }
+      return { role, loadedRevision, appliedRevision, phase, centerAddress, syncPhase: status.syncPhase,
+        collectorPhase: status.collectorPhase, failure: status.collectorFailure ?? status.failure, hasMore: status.hasMore,
+        lastAttemptAt: centerAddress ? status.lastAttemptAt : null, lastSyncedAt: status.lastSyncedAt,
+        cleanupAt: status.cleanupAt, cleanupState: status.cleanupState }
+    },
     update(update: DiagnosticUpdate) {
       status = { ...status, ...update }
     },
@@ -64,6 +91,7 @@ export type Diagnostics = ReturnType<typeof createDiagnostics>
 
 const assets = new Map([
   ['/entry.js', ['entry.js', 'text/javascript; charset=utf-8']],
+  ['/source-entry.js', ['../page/entry.js', 'text/javascript; charset=utf-8']],
   ['/options.js', ['../page/options.js', 'text/javascript; charset=utf-8']],
   ['/theme.css', ['../page/theme.css', 'text/css; charset=utf-8']],
   ['/shared.css', ['../page/shared.css', 'text/css; charset=utf-8']],
@@ -82,9 +110,14 @@ const dashboardAssets = new Map([
   ['/dashboard/dashboard.js', ['dashboard/dashboard.js', 'text/javascript; charset=utf-8']],
   ['/dashboard/dashboard.css', ['dashboard/dashboard.css', 'text/css; charset=utf-8']],
 ])
+const sourceAssets = new Map([
+  ...['/entry.js', '/source-entry.js', '/options.js', '/host.js', '/theme.css', '/shared.css', '/configuration.css']
+    .map(path => [path, assets.get(path)!] as const),
+])
 const displayPath = '/api/usage-display'
 const queryPaths = new Set(['/api/usage', '/api/usage/rows', displayPath])
 const adminHeader = 'X-Magpie-Usage-Admin'
+const enrollmentHeader = 'X-Magpie-Usage-Enrollment'
 const queryHeader = 'X-Magpie-Usage-Query'
 type DashboardQuery = (url: URL, signal: AbortSignal) => Promise<Response>
 type ManageSources = (request: Request) => Response | Promise<Response>
@@ -130,8 +163,10 @@ async function configurationPage(view: string, prefix: string, token: string): P
 export function serveDiagnostics(
   diagnostics: Diagnostics, port = diagnosticPort, dashboard?: DashboardQuery, manage?: ManageSources, hostDirectory?: string,
   adminToken = randomBytes(32).toString('hex'),
+  sourcePageToken = randomBytes(32).toString('hex'),
 ) {
   const queryToken = dashboard ? randomBytes(32).toString('hex') : ''
+  const enrollment = hostDirectory ? createSourceEnrollment(hostDirectory) : undefined
   return Bun.serve({
     hostname: '127.0.0.1',
     port,
@@ -151,6 +186,22 @@ export function serveDiagnostics(
       headers.set('Access-Control-Allow-Origin', 'null')
       const url = new URL(request.url)
       const path = url.pathname
+      const preview = path === '/api/source-enrollment/preview'
+      const sourceStatus = path === '/api/source-status'
+      if (enrollment && (path === '/api/source-enrollment' || preview || sourceStatus) && !url.search) {
+        const method = sourceStatus ? 'GET' : 'POST'
+        if (request.method === 'OPTIONS' && origin === 'null') {
+          return preflight(headers, `Content-Type, ${enrollmentHeader}`, method)
+        }
+        if (request.method !== method) return new Response(null, { status: 405, headers })
+        if (!admits(request, enrollmentHeader, sourcePageToken)) {
+          return Response.json({ error: { code: 'enrollment_session_expired' } }, { status: 403, headers })
+        }
+        if (sourceStatus) return Response.json(diagnostics.getSourceStatus(), { headers })
+        const result = await enrollment(request, preview)
+        headers.set('Content-Type', 'application/json; charset=utf-8')
+        return new Response(result.body, { status: result.status, headers })
+      }
       if (manage && path === '/api/sources') {
         if (request.method === 'OPTIONS' && origin === 'null') {
           return preflight(headers, `Content-Type, ${adminHeader}`, 'GET, POST')
@@ -177,6 +228,16 @@ export function serveDiagnostics(
         return new Response(null, { status: 405, headers })
       }
 
+      const source = diagnostics.getStatus().role === 'source'
+      if (path === '/' && url.searchParams.get('view') === 'source') {
+        headers.delete('Access-Control-Allow-Origin')
+        headers.set('Content-Type', 'text/html; charset=utf-8')
+        const template = await Bun.file(new URL('../page/index.html', import.meta.url)).text()
+        return new Response(template.replace('<body>', '<body data-source-service>')
+          .replace('</head>', `<meta name="usage-enrollment-token" content="${enrollment ? sourcePageToken : ''}">\n</head>`)
+          .replace('_magpie/bridge.js', 'host.js').replace('src="entry.js"', 'src="source-entry.js"'), { headers })
+      }
+      if (source && path !== '/' && path !== '/api/status' && !sourceAssets.has(path)) return new Response(null, { status: 404, headers })
       const view = path === '/sources/' ? 'sources' : path === '/status/' ? 'status' : path === '/' ? url.searchParams.get('to') : null
       if (view === 'sources' || view === 'settings' || view === 'status') {
         headers.delete('Access-Control-Allow-Origin')
@@ -212,7 +273,7 @@ export function serveDiagnostics(
           return Response.json({ error: { code: 'dashboard_unavailable' } }, { status: 503, headers })
         }
       }
-      const asset = assets.get(path) ?? (dashboard ? dashboardAssets.get(path) : undefined)
+      const asset = source ? sourceAssets.get(path) : assets.get(path) ?? (dashboard ? dashboardAssets.get(path) : undefined)
       if (asset === undefined) return new Response(null, { status: 404, headers })
       const [file, mimeType] = asset
       headers.set('Content-Type', mimeType)
@@ -222,22 +283,26 @@ export function serveDiagnostics(
 }
 
 export function startDiagnostics(
-  diagnostics: Diagnostics, dashboard?: DashboardQuery, manage?: ManageSources, hostDirectory?: string,
+  diagnostics: Diagnostics, dashboard?: DashboardQuery, manage?: ManageSources, hostDirectory?: string, port = diagnosticPort,
 ): void {
-  const token = hostDirectory ? readManagementToken(hostDirectory).catch(() => {
+  const sourceToken = hostDirectory ? readPageToken(hostDirectory, 'source-page').catch(() => {
+    console.warn('[magpie-usage-hub]', '{"status":"source_page_session_not_persistent"}')
+    return undefined
+  }) : Promise.resolve(undefined)
+  const adminToken = hostDirectory && manage ? readPageToken(hostDirectory, 'management').catch(() => {
     console.warn('[magpie-usage-hub]', '{"status":"management_session_not_persistent"}')
     return undefined
   }) : Promise.resolve(undefined)
   let reported = false
   async function listen() {
     try {
-      serveDiagnostics(diagnostics, diagnosticPort, dashboard, manage, hostDirectory, await token).unref()
+      serveDiagnostics(diagnostics, port, dashboard, manage, hostDirectory, await adminToken, await sourceToken).unref()
       if (reported) console.info('[magpie-usage-hub]', '{"status":"diagnostic_ready"}')
     } catch (error) {
       if (!reported) {
         const code = error instanceof Error && 'code' in error && error.code === 'EADDRINUSE'
           ? 'diagnostic_port_in_use' : 'diagnostic_listener_unavailable'
-        console.warn('[magpie-usage-hub]', JSON.stringify({ status: 'diagnostic_unavailable', code, port: diagnosticPort }))
+        console.warn('[magpie-usage-hub]', JSON.stringify({ status: 'diagnostic_unavailable', code, port }))
         reported = true
       }
       setTimeout(listen, 1_000).unref()

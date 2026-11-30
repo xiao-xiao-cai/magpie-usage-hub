@@ -1,21 +1,17 @@
 import type { Diagnostics } from '../diagnostics.ts'
-import { GatewayFailure, readNativeChanges, verifyNativeSource, type GatewayConnection } from '../gateway/client.ts'
+import { GatewayFailure, readNativeChanges } from '../gateway/client.ts'
 import { logRuntime } from '../host.ts'
 import { StateError } from '../state/errors.ts'
 import { mapNativePage } from './mapping.ts'
-import { readCursorFailure, type Checkpoint, type PageReceipt, type PageSubmission, type RecoveryReport } from './protocol.ts'
-
-export class ReportingFailure extends Error {
-  constructor(readonly code: string, readonly httpStatus?: number) { super(code) }
-}
+import { ReportingFailure, readCursorFailure, type Checkpoint, type PageReceipt, type PageSubmission, type RecoveryReport } from './protocol.ts'
 
 export type ReportingTarget = {
-  checkpoint(): Checkpoint
-  commit(page: PageSubmission): PageReceipt
-  recover(report: RecoveryReport): Checkpoint
+  checkpoint(): Checkpoint | Promise<Checkpoint>
+  commit(page: PageSubmission): PageReceipt | Promise<PageReceipt>
+  recover(report: RecoveryReport): Checkpoint | Promise<Checkpoint>
 }
 
-type SyncOptions = { gateway: URL | GatewayConnection; timeoutMs: number; sourceId: string; signal?: AbortSignal }
+type SyncOptions = { gateway: URL; timeoutMs: number; sourceId: string; centerId?: string; signal?: AbortSignal }
 type Observe = (checkpoint: Checkpoint, committed: boolean) => void
 
 function verifySource(checkpoint: Checkpoint, sourceId: string, centerId?: string) {
@@ -30,8 +26,8 @@ export async function synchronizeRound(
   const until = performance.now() + 30_000
   const { gateway, timeoutMs, signal } = options
   signal?.throwIfAborted()
-  let checkpoint = target.checkpoint()
-  verifySource(checkpoint, options.sourceId)
+  let checkpoint = await target.checkpoint()
+  verifySource(checkpoint, options.sourceId, options.centerId)
   observe(checkpoint, false)
   if (checkpoint.phase === 'paused' || checkpoint.phase === 'recovery_required') return checkpoint
   const { centerId } = checkpoint
@@ -44,11 +40,7 @@ export async function synchronizeRound(
       signal?.throwIfAborted()
       const reason = error instanceof GatewayFailure ? readCursorFailure(error.code) : null
       if (!reason) throw error
-      if (reason === 'cursor_expired' && !(gateway instanceof URL)) {
-        await verifyNativeSource(gateway, timeoutMs, signal)
-        signal?.throwIfAborted()
-      }
-      const recovered = target.recover({ sourceId: options.sourceId, revision: checkpoint.revision, reason })
+      const recovered = await target.recover({ sourceId: options.sourceId, revision: checkpoint.revision, reason })
       verifySource(recovered, options.sourceId, centerId)
       if (recovered.revision === checkpoint.revision || (recovered.phase !== 'rebuilding' && recovered.phase !== 'recovery_required')) {
         throw new ReportingFailure('invalid_checkpoint')
@@ -58,7 +50,7 @@ export async function synchronizeRound(
     }
     signal?.throwIfAborted()
     const page = mapNativePage(nativePage, checkpoint)
-    const receipt = target.commit(page)
+    const receipt = await target.commit(page)
     checkpoint = receipt.checkpoint
     verifySource(checkpoint, options.sourceId, centerId)
     observe(checkpoint, true)
@@ -75,7 +67,7 @@ export async function runSynchronization(
 ) {
   let consecutiveFailures = 0
   let previousIssue: string | null = null
-  for (;;) {
+  while (!options.signal?.aborted) {
     diagnostics.update({ lastAttemptAt: new Date().toISOString() })
     let delay = steadyIntervalMs
     try {
@@ -91,6 +83,7 @@ export async function runSynchronization(
       previousIssue = null
       if (current.phase !== 'paused' && current.phase !== 'recovery_required' && current.hasMore) delay = 250
     } catch (error) {
+      if (options.signal?.aborted) return
       const failure = error instanceof GatewayFailure
         ? { stage: 'source' as const, code: error.code, httpStatus: error.httpStatus }
         : error instanceof ReportingFailure ? { stage: 'center' as const, code: error.code, httpStatus: error.httpStatus }
@@ -104,6 +97,9 @@ export async function runSynchronization(
       } else if (failure.code === 'checkpoint_conflict') {
         phase = 'retrying'
         delay = 1_000
+      } else if (failure.code === 'source_pending_approval') {
+        phase = 'retrying'
+        delay = 10_000
       } else if (failure.code === 'source_paused') {
         diagnostics.update({ syncPhase: 'paused' })
         phase = 'retrying'
@@ -114,6 +110,15 @@ export async function runSynchronization(
       if (issue !== previousIssue) logRuntime({ status: phase, ...failure })
       previousIssue = issue
     }
-    await Bun.sleep(delay)
+    await new Promise<void>(resolve => {
+      const finish = () => {
+        clearTimeout(timer)
+        options.signal?.removeEventListener('abort', finish)
+        resolve()
+      }
+      const timer = setTimeout(finish, delay).unref()
+      options.signal?.addEventListener('abort', finish, { once: true })
+      if (options.signal?.aborted) finish()
+    })
   }
 }

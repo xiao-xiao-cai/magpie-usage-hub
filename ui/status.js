@@ -15,7 +15,11 @@ const failureText = new Map([
   ['invalid_centerGatewayUrl', '请核对配置页的中心本机网关根地址。'],
   ['gateway_not_loopback', '请填写此宿主的回环网关地址。'],
   ['invalid_requestTimeoutSec', '请填写 1 至 120 秒的网关请求超时。'],
-  ['invalid_sourceAllowedCidrs', '请核对中心设置中的允许采集的私网范围。'],
+  ['invalid_sourceAllowedCidrs', '请核对中心设置中的允许上报的私网范围。'],
+  ['invalid_report_url', '请核对接入码中的中心地址。'],
+  ['receiver_unavailable', '上报监听未启动，请核对中心监听 IP 和端口。'],
+  ['ledger_missing', '中心数据库已缺失。可在来源管理重新接入。'],
+  ['ledger_version_unsupported', '发现开发期旧版账本，请按部署指南切换。'],
   ['invalid_timeZone', '请填写有效的 IANA 时区。'],
   ['center_owner_unavailable', '请核对回环网关是否属于当前 Magpie 实例。'],
   ['center_owner_mismatch', '请核对回环网关是否属于当前 Magpie 实例。'],
@@ -66,7 +70,7 @@ function showStatus(status) {
   showCollector(status)
   const phaseNotice = ({
     migration_required: '请返回配置页，核对中心设置并保存。',
-    disabled: '请在中心设置启用用量同步与看板。',
+    disabled: '请选择此设备的角色并保存配置。',
   })[status.phase]
   statusText('notice', phaseNotice ?? (applied ? '' : '宿主已读取设置，正在等待后台采用。'), status.phase === 'migration_required' || !applied ? 'pending' : undefined)
 }
@@ -126,7 +130,7 @@ async function refreshSources(current) {
   try {
     const snapshot = await requestSources(config, undefined, AbortSignal.any([current.signal, AbortSignal.timeout(6_000)]))
     if (request === current) {
-      lastSources = snapshot.sources.filter(source => source.transport === 'native')
+      lastSources = snapshot.sources.filter(source => source.transport === 'push')
       showSources(lastSources)
     }
   } catch (error) {

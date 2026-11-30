@@ -34,19 +34,21 @@ export function readSourceAllowedCidrs(value: string): string[] | null {
   return ranges.every(value => readSubnet(value) !== null) ? [...new Set(ranges)] : null
 }
 
-export function readRemoteGatewayAddress(value: unknown, allowedCidrs: readonly string[]): string | null {
-  if (typeof value !== 'string' || value.length > 256 || value !== value.trim()) return null
-  const parsed = /^https?:\/\/(?:([0-9.]+)|\[([0-9a-f:.]+)\])(?::([1-9]\d{0,4}))?\/?$/iu.exec(value)
-  if (!parsed) return null
-  const [, ipv4, ipv6, port] = parsed
-  const address = ipv4 ?? ipv6
-  const family = ipv4 ? 'ipv4' : 'ipv6'
-  if (isIP(address) !== (ipv4 ? 4 : 6) || (port !== undefined && Number(port) > 65535)) return null
+export function isPrivateAddress(address: string): boolean {
+  const version = isIP(address)
+  return privateNetworks.some(({ family, range }) =>
+    version === (family === 'ipv4' ? 4 : 6) && range.check(address, family))
+}
+
+export function sourceAddressAllowed(address: string, allowedCidrs: readonly string[]): boolean {
+  const version = isIP(address)
+  if (!version) return false
+  const family = version === 4 ? 'ipv4' : 'ipv6'
   const allowed = new BlockList()
   for (const cidr of allowedCidrs) {
     const subnet = readSubnet(cidr)
-    if (!subnet) return null
-    if (subnet.family === family) allowed.addSubnet(subnet.address, subnet.prefix, family)
+    if (!subnet) return false
+    allowed.addSubnet(subnet.address, subnet.prefix, subnet.family)
   }
-  return allowed.check(address, family) ? new URL(value).origin : null
+  return allowed.check(address, family)
 }

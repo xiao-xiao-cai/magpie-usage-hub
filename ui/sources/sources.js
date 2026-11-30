@@ -2,14 +2,14 @@
   const byId = id => document.getElementById(id)
   const config = window.usageHubConfig
   const host = window.usageHubHost
-  const { endpointUrl, facts, failureMessage, formatTime, request, sourceStatus, syncIndicator, textElement } = usageHubSources
+  const { facts, failureMessage, formatTime, request, sourceStatus, syncIndicator, textElement } = usageHubSources
   const form = byId('source-form')
   const feedback = byId('source-feedback')
   const enabledOff = byId('source-enabled-off')
-  const fields = { name: byId('source-name'), endpoint: byId('source-endpoint'), key: byId('source-key'), enabled: byId('source-enabled') }
-  const newSource = { name: '', endpoint: '', enabled: true }
-  const success = { create: '设备已登记，正在等待首次同步。', update: '来源设置已保存。',
-    rebuild: '已确认同源重建。完成后发布新快照。', retry: '已安排重新检测和同步。' }
+  const fields = { name: byId('source-name'), enabled: byId('source-enabled') }
+  const newSource = { name: '', enabled: true }
+  const success = { create: '设备已登记，等待来源连接。', update: '来源设置已保存。',
+    rebuild: '已确认同源重建。完成后发布新快照。' }
   const sourceButtons = new Map()
   const back = host.backSearch()
   const pollNotice = '同步状态更新失败，当前显示上次读取的状态。'
@@ -45,11 +45,8 @@
 
   function draft() {
     const name = fields.name.value.trim()
-    const endpoint = fields.endpoint.value.trim()
     return {
       ...(name !== base.name ? { name } : {}),
-      ...((endpointUrl(endpoint) || endpoint) !== (endpointUrl(base.endpoint) || '') ? { endpoint } : {}),
-      ...(fields.key.value ? { key: fields.key.value } : {}),
       ...(fields.enabled.checked !== base.enabled ? { enabled: fields.enabled.checked } : {}),
     }
   }
@@ -77,8 +74,7 @@
     needsReview = false
     confirmation = undefined
     byId('source-title').textContent = source.id ? `${source.transport === 'local' ? '来源' : '编辑来源'} · ${source.name}` : '添加设备'
-    restore({ name: source.name, endpoint: source.endpoint ?? '', enabled: source.enabled, key: '' })
-    fields.key.placeholder = source.keyConfigured ? '已配置 · 填写以更换' : ''
+    restore({ name: source.name, enabled: source.enabled })
     for (const field of Object.values(fields)) field.removeAttribute('aria-invalid')
     message('source-notice', '')
     byId('source-facts').replaceChildren(...(source.id ? facts(source) : []))
@@ -87,11 +83,11 @@
   function controls() {
     const latest = selected()
     const local = latest?.transport === 'local'
-    const native = latest?.transport === 'native'
-    const editable = adding || native
+    const remote = latest?.transport === 'push'
+    const editable = adding || remote
     const inEditor = adding || Boolean(base.id)
     const blocked = busy || stale || !snapshot || conflict() || discardPending
-    const editing = Boolean(native)
+    const editing = Boolean(remote)
     const changed = draft()
     byId('editor').hidden = !inEditor
     byId('sources-section').hidden = inEditor
@@ -99,7 +95,9 @@
     const availabilityParent = byId(inEditor ? 'editor-availability' : 'sources-card')
     if (availability.parentElement !== availabilityParent) availabilityParent.prepend(availability)
     byId('leave-confirmation').hidden = !discardPending
-    byId('add-source').disabled = busy || stale || !snapshot
+    byId('add-source').disabled = busy || stale || !snapshot?.accepting
+    byId('local-collection').disabled = busy || stale || !snapshot
+    byId('local-collection').textContent = snapshot?.localEnabled ? '暂停中心本机采集' : '启用中心本机采集'
     byId('refresh-sources').disabled = busy
     byId('refresh-editor').disabled = busy || discardPending
     byId('management-reentry').hidden = !managementExpired
@@ -109,29 +107,28 @@
     byId('source-form-heading').hidden = !editing
     form.setAttribute('aria-busy', String(busy))
     byId('source-fields').disabled = busy || !snapshot || !editable || discardPending
-    const savedConnection = editing && !changed.key && changed.endpoint === undefined
-    byId('test-source').disabled = blocked || Boolean(confirmation) || !editable
-      || savedConnection && (!latest.enabled || latest.phase === 'recovery_required')
-    byId('test-source').textContent = savedConnection ? '重新检测并同步' : '测试连接'
-    byId('save-source').disabled = blocked || Boolean(confirmation) || !editable || (editing && !Object.keys(changed).length)
-    byId('save-source').textContent = adding ? '保存并同步' : '保存设置'
+    byId('save-source').disabled = blocked || !editable || editing && !Object.keys(changed).length
+    byId('save-source').textContent = adding ? '登记来源' : '保存设置'
+    byId('source-enabled-row').hidden = adding
     byId('source-guide').hidden = !editable
+    byId('enrollment-instructions').textContent = latest?.id
+      ? '复制接入码并安全转交给该来源。'
+      : '登记设备后即可复制接入码。'
     byId('source-overview-group').hidden = !latest
     byId('local-source-hint').hidden = !local
-    byId('source-usage').hidden = !latest
+    byId('source-usage').hidden = !latest || ['awaiting_contact', 'pending_approval'].includes(latest.phase)
     if (latest) {
       const search = new URLSearchParams(back)
       search.set('sourceId', latest.id)
       search.set('view', 'overview')
       byId('source-usage').href = config.url(`dashboard/${usageHubOptions.dashboardSearch(`?${search}`)}`)
     }
-    byId('retry-source').hidden = !native || !latest.enabled || !latest.syncError || latest.phase === 'recovery_required'
-    byId('retry-source').disabled = blocked || Boolean(confirmation)
+    byId('approve-source').hidden = latest?.phase !== 'pending_approval' || !latest.enabled
+    byId('approve-source').disabled = blocked
+    byId('issue-enrollment').hidden = !remote
+    byId('issue-enrollment').disabled = blocked || !snapshot?.accepting || !latest?.enabled
     byId('rebuild-source').hidden = latest?.rebuildAllowed !== true
-    byId('rebuild-source').disabled = blocked || Boolean(confirmation) || !latest?.enabled
-    byId('action-confirmation').hidden = !confirmation
-    byId('confirm-action').disabled = blocked
-    byId('cancel-action').disabled = busy
+    byId('rebuild-source').disabled = blocked || !latest?.enabled
     byId('reset-source').disabled = busy || discardPending
     byId('revision-review').hidden = stale || !conflict() || !inEditor
     byId('review-latest').disabled = busy || Boolean(base.id && !latest)
@@ -150,7 +147,7 @@
     const status = textElement('span', '', 'source-list-status')
     status.append(syncIndicator(source))
     const actions = textElement('span', '', 'source-list-action')
-    const button = textElement('button', source.transport === 'native' ? '编辑' : '查看', 'quiet')
+    const button = textElement('button', source.transport === 'push' ? '编辑' : '查看', 'quiet')
     button.type = 'button'
     button.setAttribute('aria-label', `${button.textContent} ${source.name}`)
     button.addEventListener('click', () => {
@@ -201,10 +198,10 @@
     stale = false
     managementExpired = false
     present(next)
-    message('sources-notice', '')
+    message('sources-notice', failureMessage(next.ledgerIssue) ?? (next.accepting ? '' : '可在中心设置开启来源接收。'))
     const route = new URLSearchParams(sourceRoute.slice(1))
     const pendingId = creationId || usageHubOptions.revision(route.get('add'))
-    const recovered = pendingId && next.sources.find(source => source.id === pendingId && source.transport === 'native')
+    const recovered = pendingId && next.sources.find(source => source.id === pendingId && source.transport === 'push')
     if (recovered) { openSaved(recovered, '已确认设备登记成功。'); return }
     if (preserve) return
     if (first) {
@@ -236,7 +233,7 @@
   }
 
   async function refreshProgress() {
-    if (!poll || progressRequest || !snapshot || busy || stale) return
+    if (!poll || progressRequest || !snapshot || busy || stale || confirmation) return
     const current = new AbortController()
     const previous = snapshot
     progressRequest = current
@@ -297,41 +294,36 @@
   }
 
   async function perform(body) {
-    if (busy || stale || !snapshot || conflict()) return
-    const testing = body.action === 'test'
+    if (busy || stale || !snapshot || (body.action !== 'local' && body.id !== 'local' && conflict())) return
     const previousDraft = draft()
     confirmation = undefined
     busy = true
     controls()
-    message('source-notice', testing ? '中心正在测试连接…' : '正在提交来源变更…', 'pending')
+    const notice = adding || base.id ? 'source-notice' : 'sources-notice'
+    message(notice, '正在保存…', 'pending')
     try {
-      const next = await request(config, testing ? body : { ...body, revision: baseRevision })
-      if (testing) message('source-notice', '连接测试通过。启用并保存后开始读取用量。', 'success')
-      else {
-        const source = next.sources.find(item => item.id === body.id)
-        if (!source || next.revision === baseRevision) throw new Error('source_receipt_missing')
-        present(next)
-        if (body.action === 'create') openSaved(source, source.enabled ? success.create : '设备已登记，当前已暂停。')
-        else {
-          const messageText = body.action === 'update' && body.enabled === false ? '已暂停此来源。' : success[body.action]
-          showEditor(source)
-          if (body.action !== 'update') restore(previousDraft)
-          message('source-notice', messageText, 'success')
-        }
+      const next = await request(config, { ...body, revision: body.revision ?? snapshot.revision })
+      present(next)
+      const source = next.sources.find(item => item.id === (next.createdId ?? body.id))
+      if (body.action === 'create' && source) openSaved(source, success.create)
+      else if (base.id && source) {
+        showEditor(source)
+        if (body.action !== 'update') restore(previousDraft)
+        message(notice, success[body.action] ?? '已保存。', 'success')
+      } else {
+        baseRevision = next.revision
+        message(notice, body.enabled === false ? '已暂停中心本机采集。' : '已启用中心本机采集。', 'success')
       }
     } catch (error) {
       const code = error?.cause?.code
-      if (code === 'admin_token_invalid') {
-        expireManagement()
-        message('source-notice', '请重新打开来源管理。', 'error')
-      } else if (!testing && (['source_revision_conflict', 'source_not_found', 'source_id_in_use'].includes(code) || !failureMessage(code))) {
+      if (code === 'admin_token_invalid') expireManagement()
+      else if (!failureMessage(code)) {
         stale = true
         needsReview = true
         await reconcile()
         if (body.action === 'create' && base.id === body.id) return
-        message('source-notice', stale ? '提交结果待确认。请刷新列表并核对，草稿已保留。'
-          : '请核对最新来源列表，草稿已保留。', 'error')
-      } else message('source-notice', failureMessage(code) ?? '暂时无法完成连接测试，请重试。', 'error')
+        message(notice, stale ? '提交结果待确认。请刷新列表核对。' : '请核对最新状态后重新提交。', 'error')
+      } else message(notice, failureMessage(code), 'error')
     } finally {
       busy = false
       controls()
@@ -344,78 +336,105 @@
     fields[field].focus()
   }
 
-  function connection() {
-    const endpoint = endpointUrl(fields.endpoint.value.trim())
-    const key = fields.key.value.trim()
-    if (!endpoint) return invalid('endpoint', '请填写使用私网 IP 的 HTTP(S) 网关根地址。')
-    if (!/^[\x21-\x7e]{1,512}$/u.test(key)) return invalid('key', '请填写来源的专用只读密钥。')
-    return { endpoint, key }
-  }
-
-  function confirm(body, text, trigger) {
-    confirmation = { body, trigger }
+  const dialog = byId('action-confirmation')
+  function confirm(body, title, text, buttonText = '确认') {
+    confirmation = body
+    dialog.returnValue = 'cancel'
+    byId('confirmation-title').textContent = title
     byId('confirmation-text').textContent = text
-    byId(body.action === 'rebuild' ? 'source-overview' : 'source-form').append(byId('action-confirmation'))
+    byId('confirm-action').textContent = buttonText
+    dialog.showModal()
+  }
+
+  async function prepareCreate(id) {
+    if (busy || stale || !snapshot) return
+    busy = true
     controls()
-    byId('cancel-action').focus()
+    const nextRevision = snapshot.revision
+    try {
+      const { confirmation: token } = await request(config, { action: 'prepare_create', revision: nextRevision, id })
+      const source = snapshot.sources.find(item => item.id === id)
+      confirm({ action: 'confirm_create', id, revision: nextRevision, confirmation: token }, '创建中心用量数据库',
+        `${id === 'local' ? '启用中心本机采集' : `批准「${source?.name ?? ''}」接入`}会创建中心用量数据库，用于保存用量记录、来源与同步进度。`, '确认创建')
+    } catch (error) {
+      message(id === 'local' ? 'sources-notice' : 'source-notice', failureMessage(error?.cause?.code) ?? '暂时无法发起建库确认，请刷新重试。', 'error')
+    } finally { busy = false; controls() }
   }
 
-  function submitSource() {
-    form.dispatchEvent(new Event('submit', { cancelable: true }))
-  }
-
-  byId('save-source').addEventListener('click', submitSource)
-  for (const field of [fields.name, fields.endpoint, fields.key]) field.addEventListener('keydown', event => {
-    if (event.key !== 'Enter' || event.isComposing) return
-    event.preventDefault()
-    submitSource()
-  })
   form.addEventListener('submit', event => {
     event.preventDefault()
-    const trigger = byId('save-source')
-    if (trigger.disabled) return
+    if (byId('save-source').disabled) return
     const name = fields.name.value.trim()
     if (!name || [...name].length > 80 || /[\p{Cc}\p{Cf}]/u.test(name)) return invalid('name', '请填写 1 至 80 个字符的有效来源名称。')
-    const enabled = fields.enabled.checked
     if (adding) {
-      const remote = connection()
-      if (!remote) return
       creationId ||= usageHubOptions.createId()
       setSourceFragment(`#add=${creationId}`)
-      void perform({ action: 'create', id: creationId, name, enabled, ...remote })
-    } else {
-      const { endpoint, key, ...changed } = draft()
-      const body = { action: 'update', id: base.id, ...changed }
-      if (endpoint === undefined && !key) { void perform(body); return }
-      const remote = connection()
-      if (remote) confirm({ ...body, ...remote }, '请确认此网关仍对应同一台设备。更换设备请添加新的来源。保存后中心会补齐可读历史，完成后发布新快照。', trigger)
+      void perform({ action: 'create', id: creationId, name })
+    } else void perform({ action: 'update', id: base.id, ...draft() })
+  })
+  byId('save-source').addEventListener('click', event => {
+    event.preventDefault()
+    form.dispatchEvent(new Event('submit', { cancelable: true }))
+  })
+  fields.name.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault()
+      form.dispatchEvent(new Event('submit', { cancelable: true }))
     }
   })
-
-  byId('test-source').addEventListener('click', () => {
-    if (byId('test-source').disabled) return
-    const changed = draft()
-    if (base.id && changed.endpoint === undefined && !changed.key) { void perform({ action: 'retry', id: base.id }); return }
-    const remote = connection()
-    if (remote) void perform({ action: 'test', ...remote })
+  byId('local-collection').addEventListener('click', () => {
+    if (snapshot?.ledger === 'ready') void perform({ action: 'local', id: 'local', enabled: !snapshot.localEnabled })
+    else void prepareCreate('local')
   })
-  byId('retry-source').addEventListener('click', () => {
-    if (!byId('retry-source').disabled && !byId('retry-source').hidden) void perform({ action: 'retry', id: base.id })
-  })
+  byId('approve-source').addEventListener('click', () => void prepareCreate(base.id))
   byId('rebuild-source').addEventListener('click', () => {
-    const trigger = byId('rebuild-source')
-    if (trigger.hidden || trigger.disabled) return
-    confirm({ action: 'rebuild', id: base.id }, '请确认仍是同一台设备。中心将从可读历史重建，完成后切换看板数据。', trigger)
+    confirm({ action: 'rebuild', id: base.id }, '同源重建', '来源将重新上报当前可读历史。重建完成后，看板会切换到新数据。')
   })
-  byId('cancel-action').addEventListener('click', () => {
-    const trigger = confirmation?.trigger
-    confirmation = undefined
+  const enrollmentDialog = byId('enrollment-dialog')
+  const enrollmentInput = byId('issued-enrollment')
+  async function copyEnrollment() {
+    const code = enrollmentInput.value
+    enrollmentInput.focus()
+    enrollmentInput.select()
+    let copied = false
+    try { copied = document.execCommand('copy') } catch {}
+    if (!copied) {
+      try { await navigator.clipboard.writeText(code); copied = true } catch {}
+    }
+    if (enrollmentDialog.open && enrollmentInput.value === code) {
+      message('enrollment-copy-status', copied ? '接入码已复制。' : '请复制已选中的接入码。', copied ? 'success' : undefined)
+    }
+  }
+
+  byId('issue-enrollment').addEventListener('click', async () => {
+    if (byId('issue-enrollment').disabled) return
+    busy = true
     controls()
-    trigger?.focus()
+    message('source-notice', '')
+    try {
+      const { code } = await request(config, { action: 'invite', id: base.id, revision: snapshot.revision })
+      enrollmentInput.value = code
+      enrollmentDialog.showModal()
+      void copyEnrollment()
+    } catch (error) {
+      if (error?.cause?.code === 'admin_token_invalid') expireManagement()
+      else message('source-notice', failureMessage(error?.cause?.code) ?? '暂时无法生成接入码，请刷新后重试。', 'error')
+    } finally { busy = false; controls() }
   })
-  byId('confirm-action').addEventListener('click', () => {
-    if (confirmation && !byId('confirm-action').disabled) void perform(confirmation.body)
+  byId('copy-enrollment').addEventListener('click', () => void copyEnrollment())
+  byId('close-enrollment').addEventListener('click', () => enrollmentDialog.close())
+  enrollmentDialog.addEventListener('close', () => {
+    enrollmentInput.value = ''
+    message('enrollment-copy-status', '')
+    byId('issue-enrollment').focus()
   })
+  dialog.addEventListener('close', () => {
+    const body = confirmation
+    confirmation = undefined
+    if (body && dialog.returnValue === 'confirm') void perform(body)
+  })
+  byId('cancel-action').addEventListener('click', () => dialog.close('cancel'))
+  byId('confirm-action').addEventListener('click', () => dialog.close('confirm'))
   for (const field of [...Object.values(fields), enabledOff]) field.addEventListener('input', () => {
     confirmation = undefined
     field.removeAttribute('aria-invalid')

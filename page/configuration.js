@@ -1,9 +1,20 @@
-(() => {
+(function setup() {
+  if (!document.getElementById('settings-form')) {
+    document.addEventListener('DOMContentLoaded', setup, { once: true })
+    return
+  }
   const options = usageHubOptions
   const config = window.usageHubConfig
   const element = id => document.getElementById(id)
   const inputs = Object.fromEntries(Object.keys(options.settingsView({})).map(name => [name, element(name)]))
-  const offInputs = { enabled: element('enabled-off') }
+  const setup = !config && new URL(location.href).searchParams.get('setup') === '1'
+  const changeRole = element('change-role')
+  if (config) {
+    changeRole.href = config.url('../../index.html?role=choose')
+    element('local-collection-link').hidden = false
+  }
+  changeRole.hidden = setup
+  element('center-setup-actions').hidden = !setup
   const form = element('settings-form')
   const retry = element('retry-save')
   const reload = element('reload-options')
@@ -55,7 +66,7 @@
   }
 
   function inputValue(name) {
-    return Object.hasOwn(offInputs, name) ? inputs[name].checked : inputs[name].value
+    return inputs[name].value
   }
 
   function hasDraft(values) {
@@ -65,10 +76,7 @@
   function renderSettings(newSaved, baseline = options.settingsView(saved ?? {})) {
     for (const [name, value] of Object.entries(options.settingsView(newSaved))) {
       if (saved && inputValue(name) !== baseline[name]) continue
-      if (Object.hasOwn(offInputs, name)) {
-        inputs[name].checked = value
-        offInputs[name].checked = !value
-      } else if (inputs[name].value !== value) inputs[name].value = value
+      if (inputs[name].value !== value) inputs[name].value = value
     }
     saved = newSaved
   }
@@ -81,6 +89,7 @@
       if (saved) config.setRevision(revision)
       return
     }
+    if (setup) return
     const href = saved && options.pageServiceLink(window.magpie?.service, window.location.href, saved)
     if (!href) return
     const back = options.dashboardSearch(new URL(window.location.href).searchParams.get('back'))
@@ -101,8 +110,8 @@
       submitted = undefined
     } else if (state.saved && state.saved !== saved) renderSettings(state.saved)
     updateDiagnosticLink()
-    element('migration-guide').hidden = saved?.enabled !== true || options.centerEnabled(saved)
     const busy = writing || refreshing
+    if (saved && !config && !setup && !options.centerEnabled(saved)) { location.replace('index.html'); return }
     reload.hidden = result !== 'read_failed' && result !== 'readback_failed'
     rebase.hidden = !differences
     rebase.disabled = busy
@@ -128,6 +137,7 @@
     if (result === 'loaded') message(unsaved ? '设置已刷新。草稿已保留。' : '')
     if (result === 'rebased') message(unsaved ? '已读取最新设置。请核对保留的草稿。' : '已读取最新设置。')
     if (result === 'confirmed') {
+      if (setup) { location.replace('index.html'); return }
       config?.saved(options.revision(saved?.configRevision))
       message(unsaved ? '有未保存的更改。' : '')
       if (!unsaved) {
@@ -153,7 +163,7 @@
 
   async function saveQueued() {
     while (queued) {
-      if (!hasDraft(queued.values)) {
+      if (!setup && !hasDraft(queued.values)) {
         queued = undefined
         message(hasDraft() ? '有未保存的更改。' : '')
         continue
@@ -165,11 +175,11 @@
         await new Promise(resolve => setTimeout(resolve, delay))
         continue
       }
-      const { values, requestTimeoutSec } = queued
+      const { values, requestTimeoutSec, ingestPort } = queued
       queued = undefined
       try {
-        const patch = options.settingsPatch({ ...values, requestTimeoutSec })
-        if (!hasDraft(options.settingsView(patch))) {
+        const patch = options.settingsPatch({ ...values, requestTimeoutSec, ingestPort })
+        if (!setup && !hasDraft(options.settingsView(patch))) {
           renderSettings(saved, values)
           message(hasDraft() ? '有未保存的更改。' : '')
           continue
@@ -194,6 +204,10 @@
   reload.addEventListener('click', () => void session.refresh())
   rebase.addEventListener('click', session.adoptLatest)
   retry.addEventListener('click', dispatchSubmit)
+  if (setup) element('center-setup-actions').querySelector('button').addEventListener('click', event => {
+    event.preventDefault()
+    dispatchSubmit()
+  })
   for (const [id] of config ? [['back-dashboard']] : destinations) {
     const link = element(id)
     link.addEventListener('click', async event => {
@@ -206,12 +220,12 @@
       }
     }, true)
   }
-  for (const input of [...Object.values(inputs), ...Object.values(offInputs)]) {
+  for (const input of Object.values(inputs)) {
     input.addEventListener('input', () => {
       input.removeAttribute('aria-invalid')
       if (saved && !saving && !snapshot.differences && !snapshot.pending) message(hasDraft() ? '有未保存的更改。' : '')
     })
-    input.addEventListener('change', dispatchSubmit)
+    if (!setup) input.addEventListener('change', dispatchSubmit)
   }
   form.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.isComposing && event.target.tagName === 'INPUT'
@@ -225,7 +239,7 @@
     if (!saved || snapshot.refreshing || snapshot.pending || snapshot.differences) return
     queued = {
       values: Object.fromEntries(Object.keys(inputs).map(name => [name, inputValue(name)])),
-      requestTimeoutSec: inputs.requestTimeoutSec.valueAsNumber,
+      requestTimeoutSec: inputs.requestTimeoutSec.valueAsNumber, ingestPort: inputs.ingestPort.valueAsNumber,
     }
     if (!saving) saving = saveQueued().finally(() => {
       saving = undefined

@@ -181,7 +181,7 @@ function readRows(db: CenterLedger['db'], query: Query, position: Position | nul
   `).all(...values, limit + 1)
 }
 
-export function createDashboard(ledger: Pick<CenterLedger, 'db' | 'getSources'>, timeZone: string) {
+export function createDashboard(storage: Pick<CenterLedger, 'db' | 'getSources'> | (() => CenterLedger | undefined), timeZone: string) {
   const calendar = createCalendar(timeZone)
   const pageKey = randomBytes(32)
 
@@ -199,7 +199,9 @@ export function createDashboard(ledger: Pick<CenterLedger, 'db' | 'getSources'>,
     const query = readQuery(params, calendar, now)
     if (!query) return failure(400, 'invalid_query')
     const range = { from: new Date(query.range.from).toISOString(), to: new Date(query.range.to).toISOString(), timeZone }
-    const sources = ledger.getSources().filter(source => query.sourceId === null || query.sourceId === source.id)
+    const ledger = typeof storage === 'function' ? storage() : storage
+    const sources = (ledger?.getSources() ?? []).filter(source =>
+      (!source.isLocal || source.enabled || source.activeGeneration !== null) && (query.sourceId === null || query.sourceId === source.id))
     if (query.sourceId !== null && sources.length === 0) return failure(404, 'source_not_found')
 
     if (rowsRequested) {
@@ -209,7 +211,7 @@ export function createDashboard(ledger: Pick<CenterLedger, 'db' | 'getSources'>,
       const scope = JSON.stringify([query, sources.map(source => `${source.id}:${source.activeGeneration}`).sort()])
       const position = token === null ? null : decodePage(token, scope, pageKey)
       if (token !== null && !position) return failure(400, 'invalid_page')
-      const page = readRows(ledger.db, query, position, Number(limit))
+      const page = ledger ? readRows(ledger.db, query, position, Number(limit)) : []
       const rows = page.slice(0, Number(limit))
       const nextPage = page.length > rows.length ? encodePage(rows[rows.length - 1], scope, pageKey) : null
       return jsonReply({ range, rows: rows.map(({ timeMs, rowKey, handedOn, cacheUnknown, ...row }) => ({
@@ -221,6 +223,6 @@ export function createDashboard(ledger: Pick<CenterLedger, 'db' | 'getSources'>,
     if (bucket !== null && bucket !== 'hour' && bucket !== 'day') return failure(400, 'invalid_query')
     const intervals = bucket === null ? [] : calendar.buckets(query.range, bucket)
     if (!intervals) return failure(400, 'bucket_range_too_large')
-    return jsonReply({ range, sources: sources.map(source => summarizeSource(ledger.db, source, query, intervals, calendar, now)) })
+    return jsonReply({ range, sources: sources.map(source => summarizeSource(ledger!.db, source, query, intervals, calendar, now)) })
   }
 }

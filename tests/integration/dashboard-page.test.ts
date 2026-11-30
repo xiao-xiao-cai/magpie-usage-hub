@@ -83,6 +83,7 @@ function dashboardHarness(search = '', embedded = false) {
   let currentTime = Date.parse(observedAt)
   class Clock extends Date {
     constructor(value?: string | number) { super(value ?? currentTime) }
+    static now() { return currentTime }
   }
   runInNewContext(`${options}\n;${host}\n;${format}\n;${dashboard}`, { window, document, AbortController, AbortSignal, URL, URLSearchParams, Event, Date: Clock, Intl, location,
     history: { replaceState(_state: unknown, _title: string, search: string) { location.search = search } },
@@ -506,7 +507,7 @@ describe('dashboard page', () => {
     const ui = dashboardHarness('?period=30d&via=conversation&sourceId=local')
     const summary = { range: { ...range, timeZone: 'America/Los_Angeles' }, sources: [local, windows] }
     await ui.reply(0, summary)
-    expect(ui.control('range-label').textContent).toBe('会话 · 11月26日 16:00 – 18:00')
+    expect(ui.control('range-label').textContent).toBe('11月26日 16:00 – 18:00')
     expect(ui.control('read-at')).toMatchObject({ dateTime: observedAt, textContent: '02:00:00', title: '2026/11/27 02:00:00' })
     expect(ui.control('x-axis').children[0].textContent).toBe('11月26日')
     const pinned = { from: range.from, to: range.to, via: 'conversation' }
@@ -542,28 +543,53 @@ describe('dashboard page', () => {
     expect(new URLSearchParams(ui.location.search).has('detailFrom')).toBe(false)
   })
 
-  test('validates custom timestamps and uses the full summary when the trend range exceeds its limit', async () => {
-    const ui = dashboardHarness()
-    await ui.reply(0, { range, sources: [local] })
-    ui.click('period-custom')
-    ui.control('from').value = '2026-02-30T00:00:00Z'
-    ui.click('apply-range')
-    expect(ui.control('range-error').textContent).toContain('有效起止')
-    expect(ui.requests).toHaveLength(1)
-    ui.control('from').value = '2024-01-01T08:00:00+08:00'
-    ui.control('to').dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter', isComposing: true }))
-    expect(ui.requests).toHaveLength(1)
-    ui.control('to').value = '2026-11-27T02:00:23.000Z'
-    ui.control('to').dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter' }))
+  test('keeps precise custom links and uses the full summary when the trend range exceeds its limit', async () => {
     const custom = { from: '2024-01-01T08:00:00+08:00', to: '2026-11-27T02:00:23.000Z', timeZone: range.timeZone }
-    expect(ui.params(1)).toEqual({ from: custom.from, to: custom.to, bucket: 'day', via: 'through' })
-    await ui.reply(1, { error: { code: 'bucket_range_too_large' } }, 400)
-    expect(ui.params(2)).not.toHaveProperty('bucket')
-    await ui.reply(2, { range: custom, sources: [{ ...local, buckets: [] }] })
-    expect(ui.control('range-label').textContent).toBe('网关 · 2024年1月1日 08:00 – 11月27日 10:00:23')
+    const ui = dashboardHarness(`?${new URLSearchParams({ period: 'custom', from: custom.from, to: custom.to })}`)
+    expect(ui.params(0)).toEqual({ from: custom.from, to: custom.to, bucket: 'day', via: 'through' })
+    await ui.reply(0, { error: { code: 'bucket_range_too_large' } }, 400)
+    expect(ui.params(1)).not.toHaveProperty('bucket')
+    await ui.reply(1, { range: custom, sources: [{ ...local, buckets: [] }] })
+    expect(ui.control('range-label').textContent).toBe('2024年1月1日 08:00 – 11月27日 10:00:23')
     expect(ui.control('trend-empty-title').textContent).toContain('上限')
     expect(ui.control('kpi-tokens').textContent).toBe('23')
+    ui.click('period-custom')
+    ui.press('range-to-time', 'Enter')
+    expect(Date.parse(ui.params(2).from)).toBe(Date.parse(custom.from))
+    expect(ui.params(2).to).toBe(custom.to)
+  })
+
+  test('uses the dashboard zone for date selections, validates skipped clock times and accepts recent hours', async () => {
+    const ui = dashboardHarness()
+    ui.setClock('2026-03-09T03:30:00.000Z')
+    await ui.reply(0, { range: { ...range, timeZone: 'America/New_York' }, sources: [] })
+    ui.click('period-custom')
+    const day = (date: string) => ui.control('range-days').children.find(button => button.getAttribute('data-day') === String(Date.parse(date)))!
+    const selectDay = (date: string) => day(date).dispatchEvent(new Event('click'))
+    expect(day('2026-03-08').getAttribute('aria-current')).toBe('date')
+    expect(day('2026-03-09').disabled).toBe(true)
+    ui.control('range-from-time').value = '02:30'
+    selectDay('2026-03-08')
+    expect(ui.control('range-hint').textContent).toBe('再选最后一天')
+    selectDay('2026-03-08')
+    expect(ui.control('range-from-time').getAttribute('aria-invalid')).toBe('true')
+    expect(ui.requests).toHaveLength(1)
+    ui.control('range-from-time').value = '01:30'
+    ui.press('range-from-time', 'Enter')
+    expect(ui.params(1)).toEqual({ from: '2026-03-08T06:30:00.000Z', to: '2026-03-09T04:00:00.000Z', bucket: 'hour', via: 'through' })
+    expect(ui.document.activeElement).toBe(ui.control('period-custom'))
+    ui.click('period-custom')
+    ui.click('range-this-month')
+    expect(ui.params(2)).toEqual({ from: '2026-03-01T05:00:00.000Z', to: '2026-03-09T04:00:00.000Z', bucket: 'day', via: 'through' })
+    ui.click('period-custom')
+    ui.control('recent-hours').value = '721'
+    ui.press('recent-hours', 'Enter')
+    expect(ui.control('recent-hours').getAttribute('aria-invalid')).toBe('true')
     expect(ui.requests).toHaveLength(3)
+    ui.control('recent-hours').value = '6'
+    ui.press('recent-hours', 'Enter')
+    expect(ui.params(3)).toEqual({ from: '2026-03-08T21:30:00.000Z', to: '2026-03-09T03:30:00.000Z', bucket: 'hour', via: 'through' })
+    expect(ui.control('custom-period-label').textContent).toBe('近 6 小时')
   })
 
   test('keeps only the latest summary and rejects late rows from a changed scope', async () => {
@@ -611,7 +637,7 @@ describe('dashboard page', () => {
     await ui.reply(0, { range: yesterday, sources: [{ ...local, buckets: [] }] })
     expect(ui.control('read-at').dateTime).toBe(observedAt)
     const originalRange = ui.control('range-label').textContent
-    expect(originalRange).toBe('网关 · 11月26日 08:00 – 10:00')
+    expect(originalRange).toBe('11月26日 08:00 – 10:00')
     expect(ui.control('read-at').textContent).toBe('18:00:00')
     const later = '2026-11-27T11:00:00.000Z'
     ui.setClock(later)

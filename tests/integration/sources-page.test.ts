@@ -7,23 +7,22 @@ const scripts = ['../../page/options.js', '../../ui/sources/onboarding.js']
 const sourceScript = readFileSync(new URL('../../ui/sources/sources.js', import.meta.url), 'utf8')
 const statusScript = readFileSync(new URL('../../ui/status.js', import.meta.url), 'utf8')
 const adminToken = 'b'.repeat(64)
-const key = 'mk_synthetic_fixture'
 const revisionOne = '11111111-1111-4111-8111-111111111111'
 const revisionTwo = '22222222-2222-4222-8222-222222222222'
 const revisionThree = '33333333-3333-4333-8333-333333333333'
-const endpoint = 'http://10.0.0.5:3425/'
-const source = { id: 'b49664b2-d102-4e01-93b0-a67d696bd618', name: '合成来源', enabled: true, transport: 'native',
+const source = { id: 'b49664b2-d102-4e01-93b0-a67d696bd618', name: '合成来源', enabled: true, transport: 'push',
   phase: 'backfill', hasMore: true, lastSeenAt: null, lastPageAt: null, lastSyncedAt: null, recoveryReason: null,
-  rebuildAllowed: true, gap: null, endpoint, keyConfigured: true, coverage: null, syncError: null,
-  nextAttemptAt: null, lastAttemptAt: null,
+  rebuildAllowed: true, gap: null, credentialConfigured: true, coverage: null,
 }
-const local = { ...source, id: 'local', name: '中心本机', endpoint: null, keyConfigured: false, transport: 'local' }
+const local = { ...source, id: 'local', name: '中心本机', credentialConfigured: false, transport: 'local' }
 
 class Control extends EventTarget {
   checked = false
   disabled = false
   hidden = false
   open = false
+  returnValue = ""
+  showModal() { this.open = true }
   parentElement?: Control
   href = ''
   value = ''
@@ -38,6 +37,8 @@ class Control extends EventTarget {
   setAttribute(name: string, value: string) { this.attributes.set(name, value) }
   removeAttribute(name: string) { this.attributes.delete(name) }
   focus() {}
+  select() {}
+  close() { this.open = false; this.dispatchEvent(new Event('close')) }
 }
 
 function harness(sources: object[] = [source], hash = '', mode = 'sources') {
@@ -52,13 +53,13 @@ function harness(sources: object[] = [source], hash = '', mode = 'sources') {
     return controls.get(id)!
   }
   function reply(payload: unknown, status = 200) {
-    replies.push(async () => Response.json(payload, { status }))
+    replies.push(async () => Response.json(typeof payload === 'object' && payload && 'sources' in payload ? { ledger: 'ready', accepting: true, ...payload } : payload, { status }))
   }
   function lastBody() {
     return JSON.parse(String(requests.at(-1)?.init.body)) as Record<string, unknown>
   }
   function replyCreate() {
-    replies.push(async () => Response.json({ revision: revisionTwo, sources: [...sources, { ...source, id: lastBody().id }] }, { status: 201 }))
+    replies.push(async () => Response.json({ accepting: true, ledger: 'ready', revision: revisionTwo, sources: [...sources, { ...source, id: lastBody().id }] }, { status: 201 }))
   }
   let enter: ((route: { revision: string }) => void) | undefined
   let leave: (() => void) | undefined
@@ -75,6 +76,7 @@ function harness(sources: object[] = [source], hash = '', mode = 'sources') {
   const runtime = { schema: 'magpie-usage-hub/status-v1', role: 'center', phase: 'ready', collectorPhase: 'ready' }
   reply({ revision: revisionOne, sources })
   const document = Object.assign(new EventTarget(), { getElementById: control, querySelector: () => ({ content: adminToken }),
+    execCommand: (command: string) => command === 'copy',
     createElement: () => new Control(), hidden: false,
   })
   const window = Object.assign(new EventTarget(), { usageHubHost: { visible: true, backSearch: () => '?period=30d&via=conversation' },
@@ -98,7 +100,13 @@ function harness(sources: object[] = [source], hash = '', mode = 'sources') {
   return { control, requests, replies, reply, replyCreate, lastBody, location, navigations, enter: enterPage, leave: () => leave?.(),
     poll() { onPoll?.() },
     click(id: string) { control(id).dispatchEvent(new Event('click', { cancelable: true })) },
-    submit() { control('save-source').dispatchEvent(new Event('click', { cancelable: true })) },
+    submit() { control('source-form').dispatchEvent(new Event('submit', { cancelable: true })) },
+    close(value: string) {
+      const dialog = control('action-confirmation')
+      dialog.returnValue = value
+      dialog.open = false
+      dialog.dispatchEvent(new Event('close'))
+    },
     enterField(id: string, isComposing = false) {
       control(id).dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Enter', isComposing }))
     },
@@ -114,8 +122,6 @@ function harness(sources: object[] = [source], hash = '', mode = 'sources') {
 
 function fillDevice(ui: ReturnType<typeof harness>) {
   ui.input('source-name', ` ${source.name} `)
-  ui.input('source-endpoint', endpoint.slice(0, -1))
-  ui.input('source-key', key)
 }
 
 function facts(control: Control) {
@@ -124,64 +130,29 @@ function facts(control: Control) {
 }
 
 describe('native source management page', () => {
-  test('tests the connection without registration, then saves once and clears the key', async () => {
+  test('registers a named source and copies a one-time enrollment code', async () => {
     const ui = harness([])
     await Bun.sleep(0)
     ui.click('add-source')
     expect(ui.location.hash).toBe('#add')
-    expect(ui.control('editor').hidden).toBe(false)
-    expect(ui.control('source-form-heading').hidden).toBe(true)
     fillDevice(ui)
-    ui.reply({ ok: true })
-    ui.click('test-source')
-    expect(ui.lastBody()).toEqual({ action: 'test', endpoint, key })
-    await Bun.sleep(0)
-    expect(ui.control('source-notice').textContent).toContain('连接测试通过')
-    expect(ui.control('source-key').value).toBe(key)
-    const gate = Promise.withResolvers<Response>()
-    ui.replies.push(() => gate.promise)
-    ui.enterField('source-name', true)
-    expect(ui.requests).toHaveLength(2)
+    ui.replyCreate()
     ui.submit()
-    ui.enterField('source-key')
-    expect(ui.requests).toHaveLength(3)
-    expect(ui.requests.at(-1)).toMatchObject({ path: '../api/sources', init: { method: 'POST', credentials: 'omit',
-      headers: { 'X-Magpie-Usage-Admin': adminToken, 'Content-Type': 'application/json' },
-    } })
     const id = String(ui.lastBody().id)
-    expect(id).toMatch(/^[0-9a-f-]{36}$/u)
-    expect(ui.lastBody()).toEqual({ revision: revisionOne, action: 'create', id, name: source.name, endpoint, key, enabled: true })
-    expect(ui.location.hash).toBe(`#add=${id}`)
-    gate.resolve(Response.json({ revision: revisionTwo, sources: [{ ...source, id }] }, { status: 201 }))
+    expect(ui.lastBody()).toEqual({ revision: revisionOne, action: 'create', id, name: source.name })
     await Bun.sleep(0)
     expect(ui.location.hash).toBe(`#source=${id}`)
-    expect(ui.control('source-form-heading').hidden).toBe(false)
-    expect(ui.control('source-key').value).toBe('')
-    expect(ui.control('source-notice').textContent).toContain('等待首次同步')
-    expect(facts(ui.control('source-facts'))['只读密钥']).toBe('已配置')
-    expect(facts(ui.control('source-facts'))['状态']).toBe('等待首次同步')
-  })
-
-  test('keeps drafts after a rejected test, rejects malformed addresses locally, and leaves private range checks to the center', async () => {
-    const ui = harness([], '#add')
+    expect(ui.control('enrollment-instructions').textContent).toContain('复制接入码')
+    expect(facts(ui.control('source-facts'))['上报凭据']).toBe('已配置')
+    ui.reply({ code: 'muh1.synthetic' })
+    ui.click('issue-enrollment')
+    expect(ui.lastBody()).toEqual({ revision: revisionTwo, action: 'invite', id })
     await Bun.sleep(0)
-    fillDevice(ui)
-    for (const invalid of ['file://10.0.0.5', 'http://name.test:3425', 'http://10.0.0.5/admin', 'http://user@10.0.0.5',
-      'http://10.0.0.5/?key=fixture', 'http://10.0.0.5/#fragment', 'http://010.0.0.5', 'http://10.0.0.5:0']) {
-      ui.input('source-endpoint', invalid)
-      ui.click('test-source')
-      expect(ui.control('source-endpoint').attributes.get('aria-invalid')).toBe('true')
-    }
-    expect(ui.requests).toHaveLength(1)
-    ui.input('source-endpoint', endpoint)
-    ui.reply({ error: { code: 'scope_limited', detail: 'private fixture' } }, 502)
-    ui.click('test-source')
-    await Bun.sleep(0)
-    expect(ui.control('source-notice').textContent).toContain('读取范围受限')
-    expect(ui.control('source-notice').textContent).not.toContain('private fixture')
-    expect(ui.control('source-key').value).toBe(key)
-    expect(ui.control('source-endpoint').value).toBe(endpoint)
-    expect(ui.location.hash).toBe('#add')
+    expect(ui.control('enrollment-dialog').open).toBe(true)
+    expect(ui.control('issued-enrollment').value).toBe('muh1.synthetic')
+    expect(ui.control('enrollment-copy-status').textContent).toContain('已复制')
+    ui.click('close-enrollment')
+    expect(ui.control('issued-enrollment').value).toBe('')
   })
 
   test('reconciles a lost creation receipt by source ID despite a duplicate name', async () => {
@@ -190,7 +161,7 @@ describe('native source management page', () => {
     fillDevice(ui)
     const response = Promise.withResolvers<Response>()
     ui.replies.push(() => response.promise)
-    ui.enterField('source-key')
+    ui.submit()
     const id = String(ui.lastBody().id)
     const fragment = ui.location.hash
     expect(fragment).toBe(`#add=${id}`)
@@ -199,7 +170,6 @@ describe('native source management page', () => {
     await Bun.sleep(0)
     expect(ui.location.hash).toBe(`#source=${id}`)
     expect(ui.control('source-notice').textContent).toContain('已确认设备登记成功')
-    expect(ui.control('source-key').value).toBe('')
 
     const reopened = harness([source, { ...source, id }], fragment)
     await Bun.sleep(0)
@@ -216,7 +186,6 @@ describe('native source management page', () => {
     ui.submit()
     const id = String(ui.lastBody().id)
     await Bun.sleep(0)
-    expect(ui.control('source-key').value).toBe(key)
     expect(ui.control('save-source').disabled).toBe(true)
     expect(ui.requests.map(request => request.init.method)).toEqual(['GET', 'POST', 'GET'])
     ui.click('review-latest')
@@ -227,60 +196,33 @@ describe('native source management page', () => {
     expect(ui.location.hash).toBe(`#source=${id}`)
   })
 
-  test('confirms device identity before changing address and restores drafts after cancelled confirmation', async () => {
-    const ui = harness()
+  test('requires an explicit database confirmation and lets the administrator cancel and try again', async () => {
+    const ui = harness([{ ...source, phase: 'pending_approval' }], `#source=${source.id}`)
     await Bun.sleep(0)
-    ui.editFirst()
-    ui.input('source-endpoint', 'https://10.0.0.6:3425')
-    ui.submit()
-    expect(ui.control('source-key').attributes.get('aria-invalid')).toBe('true')
-    ui.input('source-key', key)
-    ui.submit()
-    expect(ui.control('confirmation-text').textContent).toContain('同一台设备')
-    expect(ui.requests).toHaveLength(1)
-    ui.click('cancel-action')
-    expect(ui.control('source-key').value).toBe(key)
-    ui.submit()
-    const replacement = { ...source, endpoint: 'https://10.0.0.6:3425/', phase: 'rebuilding' }
-    ui.reply({ revision: revisionTwo, sources: [replacement] })
-    ui.click('confirm-action')
-    expect(ui.lastBody()).toEqual({ action: 'update', id: source.id, revision: revisionOne, endpoint: replacement.endpoint, key })
+    ui.reply({ confirmation: revisionThree })
+    ui.click('approve-source')
     await Bun.sleep(0)
-    expect(ui.control('source-key').value).toBe('')
-    expect(facts(ui.control('source-facts'))['状态']).toBe('重建中')
-    ui.input('source-enabled', false)
-    ui.reply({ revision: revisionThree, sources: [{ ...replacement, enabled: false, phase: 'paused' }] })
-    ui.submit()
-    expect(ui.lastBody()).toEqual({ action: 'update', id: source.id, revision: revisionTwo, enabled: false })
+    expect(ui.control('action-confirmation').open).toBe(true)
+    expect(ui.control('confirmation-title').textContent).toBe('创建中心用量数据库')
+    expect(ui.lastBody()).toEqual({ action: 'prepare_create', id: source.id, revision: revisionOne })
+    ui.close('cancel')
+    expect(ui.requests).toHaveLength(2)
+    ui.reply({ confirmation: revisionThree })
+    ui.click('approve-source')
     await Bun.sleep(0)
-    expect(facts(ui.control('source-facts'))['状态']).toBe('已暂停')
-  })
-
-  test('shows source failure and progress separately, including the authorized empty result', async () => {
-    const first = '2026-11-27T00:00:00Z'
-    const later = '2026-11-27T06:00:00Z'
-    const failed = { ...source, phase: 'sync', hasMore: false, lastSeenAt: first, lastPageAt: first, lastSyncedAt: first,
-      syncError: 'ledger_write_failed', nextAttemptAt: later, coverage: { count: 1, from: first, to: first } }
-    const ui = harness([failed], `#source=${source.id}`)
+    ui.reply({ revision: revisionTwo, sources: [source] })
+    ui.close('confirm')
+    expect(ui.lastBody()).toEqual({ action: 'confirm_create', id: source.id, revision: revisionOne, confirmation: revisionThree })
     await Bun.sleep(0)
-    expect(facts(ui.control('source-facts'))['同步异常']).toContain('中心入库失败')
-    expect(facts(ui.control('source-facts'))['下次重试']).toBeTruthy()
-    expect(facts(ui.control('source-facts'))['已读记录区间']).toContain('1 条')
-    ui.reply({ revision: revisionTwo, sources: [{ ...failed, syncError: null, coverage: null }] })
-    ui.click('retry-source')
-    expect(ui.lastBody()).toEqual({ action: 'retry', id: source.id, revision: revisionOne })
-    await Bun.sleep(0)
-    expect(facts(ui.control('source-facts'))['已读记录区间']).toBe('当前可读范围无记录')
-    expect(facts(ui.control('source-facts'))['下次重试']).toBeUndefined()
+    expect(ui.control('approve-source').hidden).toBe(true)
   })
 
   test('polls staged and published source progress without replacing an edit draft', async () => {
-    const time = '2026-11-29T00:15:00Z'
-    const active = { ...source, syncing: true, lastAttemptAt: time, stagedRows: 350, totalRows: 500 }
+    const time = new Date().toISOString()
+    const active = { ...source, lastPageAt: time, lastSeenAt: time, stagedRows: 350 }
     const ui = harness([source], `#source=${source.id}`)
     await Bun.sleep(0)
     ui.input('source-name', '保留修改')
-    ui.input('source-key', key)
     const progress = () => ui.control('source-facts').children[0].children[1].children[0]
     expect(progress().children[1].attributes.get('aria-valuenow')).toBeUndefined()
     ui.reply({ revision: revisionOne, sources: [active] })
@@ -289,10 +231,8 @@ describe('native source management page', () => {
     expect(progress().dataset.progress).toBe('active')
     expect(progress().children[0].textContent).toBe('正在补齐历史')
     expect(progress().children[2].textContent).toBe('已读取 350 条')
-    expect(progress().children[1].attributes.get('aria-valuenow')).toBe('70')
-    expect(progress().children[3].textContent).toBe('约 70%')
+    expect(progress().children[1].attributes.get('aria-valuenow')).toBeUndefined()
     expect(ui.control('source-name').value).toBe('保留修改')
-    expect(ui.control('source-key').value).toBe(key)
     ui.reply({ error: { code: 'source_management_unavailable' } }, 503)
     ui.poll()
     await Bun.sleep(0)
@@ -301,7 +241,7 @@ describe('native source management page', () => {
     ui.reply({ revision: revisionOne, sources: [{ ...active, stagedRows: 501 }] })
     ui.poll()
     await Bun.sleep(0)
-    expect(progress().children[1].attributes.get('aria-valuenow')).toBe('99')
+    expect(progress().children[1].attributes.get('aria-valuenow')).toBeUndefined()
     const complete = { ...active, phase: 'sync', hasMore: false, syncing: false, stagedRows: null, lastSyncedAt: time,
       coverage: { count: 500, from: time, to: time } }
     ui.reply({ revision: revisionOne, sources: [complete] })
@@ -356,17 +296,16 @@ describe('native source management page', () => {
     expect(target.searchParams.get('to')).toBe('sources')
     expect(target.searchParams.get('back')).toBe('?period=30d&via=conversation')
     expect(target.hash).toBe(`#add=${String(ui.lastBody().id)}`)
-    expect(target.href).not.toContain(key)
     expect(target.href).not.toContain(adminToken)
   })
 
   test('groups source diagnostics and preserves the last read after a refresh failure', async () => {
-    const ui = harness([local, { ...source, syncError: 'tls_failed' }], '', 'status')
+    const ui = harness([local, { ...source, phase: 'pending_approval' }], '', 'status')
     await Bun.sleep(0)
     expect(ui.requests.map(request => request.path)).toEqual(['../api/status', '../api/sources'])
     const list = ui.control('source-diagnostics-list')
     expect(list.children).toHaveLength(1)
-    expect(facts(list.children[0].children[1])['同步异常']).toContain('TLS 证书')
+    expect(facts(list.children[0].children[1])['状态']).toContain('等待批准接入')
     expect(ui.control('source-diagnostics').hidden).toBe(false)
     ui.reply({ error: { code: 'source_save_failed' } }, 503)
     ui.click('refresh')

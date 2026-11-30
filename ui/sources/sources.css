@@ -16,7 +16,7 @@
 .source-sync-indicator[data-progress="error"] .source-sync-track { background: var(--red-soft); }
 .source-sync-indicator[data-progress="error"] .source-sync-track.has-value::before { background: var(--red); }
 .source-sync-count, .source-sync-percent { color: var(--fg-2); font-size: var(--text-label); font-variant-numeric: tabular-nums; }
-.source-sync-count { grid-column: 1 / -1; }
+.source-sync-count { grid-column: 1 / -1; text-align: end; }
 .source-sync-percent { grid-column: 2; grid-row: 1; text-align: end; white-space: nowrap; }
 @keyframes source-sync-slide { from { transform: translateX(0); } to { transform: translateX(185%); } }
 @media (prefers-reduced-motion: reduce) { .source-sync-indicator[data-progress="active"] .source-sync-track:not(.has-value)::before { animation: none; } }
@@ -32,6 +32,7 @@
 .source-guide-body { padding-inline: 2px; color: var(--fg-2); font-size: var(--text-control); }
 .source-guide-body ol { padding-inline-start: 18px; margin: 0 0 8px; }
 .source-guide-body li + li { margin-block-start: 4px; }
+.enrollment-dialog { inline-size: 28rem; }
 .source-guide-links { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
 #source-feedback { overflow-wrap: anywhere; }
 #source-feedback:not(:has(.notice:not(:empty), #revision-review:not([hidden]))) { display: none; }
