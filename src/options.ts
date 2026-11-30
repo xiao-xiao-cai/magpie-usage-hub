@@ -43,8 +43,7 @@ export function reportAddress(origin: URL): string {
 }
 
 export function readEnrollmentFile(value: unknown): string | null {
-  return typeof value === 'string' && /^[a-z0-9][a-z0-9_-]{0,99}\.json$/iu.test(value)
-    && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])\./iu.test(value) ? value : null
+  return typeof value === 'string' && /^[0-9a-f]{64}\.json$/u.test(value) ? value : null
 }
 
 export function readOptions(options: Record<string, unknown>, hostAddress?: string): RoleOptions | null {

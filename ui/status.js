@@ -4,7 +4,7 @@ const config = window.usageHubConfig
 const host = window.usageHubHost
 const { facts, request: requestSources, sourceStatus, textElement } = usageHubSources
 const phases = new Map([
-  ['starting', '正在启动'], ['disabled', '已停用'], ['migration_required', '需要迁移配置'],
+  ['starting', '正在启动'], ['disabled', '已停用'],
   ['waiting_lock', '等待上一宿主交接'], ['retrying', '等待重试'], ['blocked', '已阻塞'], ['ready', '后台已就绪'],
 ])
 const syncPhases = new Map([
@@ -16,10 +16,9 @@ const failureText = new Map([
   ['gateway_not_loopback', '请填写此宿主的回环网关地址。'],
   ['invalid_requestTimeoutSec', '请填写 1 至 120 秒的网关请求超时。'],
   ['invalid_sourceAllowedCidrs', '请核对中心设置中的允许上报的私网范围。'],
-  ['invalid_report_url', '请核对接入码中的中心地址。'],
+  ['invalid_report_url', '请核对高级设置中的接入地址。'],
   ['receiver_unavailable', '上报监听未启动，请核对中心监听 IP 和端口。'],
   ['ledger_missing', '中心数据库已缺失。可在来源管理重新接入。'],
-  ['ledger_version_unsupported', '发现开发期旧版账本，请按部署指南切换。'],
   ['invalid_timeZone', '请填写有效的 IANA 时区。'],
   ['center_owner_unavailable', '请核对回环网关是否属于当前 Magpie 实例。'],
   ['center_owner_mismatch', '请核对回环网关是否属于当前 Magpie 实例。'],
@@ -56,6 +55,12 @@ function showStatus(status) {
   const applied = !savedRevision || status.appliedRevision === savedRevision
   byId('status').hidden = !matches
   byId('source-diagnostics').hidden = !matches || status.phase !== 'ready' || status.role !== 'center'
+  byId('runtime-details').hidden = false
+  byId('saved-revision-row').hidden = !savedRevision
+  byId('saved-revision').textContent = savedRevision
+  byId('loaded-revision').textContent = usageHubOptions.revision(status.loadedRevision) || '暂无修订号'
+  byId('applied-revision').textContent = usageHubOptions.revision(status.appliedRevision) || '暂无采用记录'
+  showFailure('failure', matches && status.failure, '服务暂不可用。请刷新或检查插件日志。')
   if (!matches) {
     byId('collector').hidden = true
     statusText('notice', '等待宿主读取保存的修订。可刷新，或返回配置页核对设置。', 'pending')
@@ -63,16 +68,10 @@ function showStatus(status) {
   }
   byId('runtime-heading').textContent = status.role === 'center' ? '中心服务' : '插件宿主'
   statusText('phase', phases.get(status.phase) ?? '状态未知', phaseTone(status.phase))
-  byId('loaded-revision').textContent = usageHubOptions.revision(status.loadedRevision) || '暂无修订号'
-  byId('applied-revision').textContent = usageHubOptions.revision(status.appliedRevision) || '暂无采用记录'
   showTime('retry', Boolean(status.retryAt), status.retryAt, '')
-  showFailure('failure', status.failure, '服务暂不可用。请刷新或检查插件日志。')
   showCollector(status)
-  const phaseNotice = ({
-    migration_required: '请返回配置页，核对中心设置并保存。',
-    disabled: '请选择此设备的角色并保存配置。',
-  })[status.phase]
-  statusText('notice', phaseNotice ?? (applied ? '' : '宿主已读取设置，正在等待后台采用。'), status.phase === 'migration_required' || !applied ? 'pending' : undefined)
+  const phaseNotice = status.phase === 'disabled' ? '请选择此设备的角色并保存配置。' : ''
+  statusText('notice', phaseNotice || (applied ? '' : '宿主已读取设置，正在等待后台采用。'), !applied ? 'pending' : undefined)
 }
 
 function showCollector(status) {

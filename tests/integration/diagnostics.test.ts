@@ -1,16 +1,59 @@
 import { expect, test } from 'bun:test'
 import { mkdtemp, rmdir, unlink } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDiagnostics, serveDiagnostics } from '../../src/diagnostics.ts'
 import { requestDirect } from '../../src/gateway/direct.ts'
+import { isPrivateAddress } from '../../src/gateway/address.ts'
 import { readPageToken } from '../../src/state/management.ts'
 
 const revision = 'b02166b2-07f4-4208-aa01-8dfb9acf244e'
 
-test('loopback status only reports migration and ready diagnostics and rejects foreign origins', async () => {
+test('center setup checks the current draft on the host with an admin page token', async () => {
+  const diagnostics = createDiagnostics(revision, 'source')
+  const server = serveDiagnostics(diagnostics, 0)
+  try {
+    const setup = await (await fetch(new URL('?view=center-setup', server.url))).text()
+    expect(setup).toContain('data-center-setup-service')
+    expect(setup).toContain('src="host.js"')
+    expect(setup).toContain('测试端口')
+    expect(setup).toContain('192.168.1.100')
+    expect((await fetch(new URL('configuration.js', server.url))).status).toBe(200)
+    const token = /name="usage-admin-token" content="([a-f0-9]{64})"/.exec(setup)?.[1]
+    if (!token) throw new Error('center setup did not provide the fixture page token')
+    const url = new URL('api/center-listener/test', server.url)
+    const headers = { Origin: 'null', 'Content-Type': 'application/json', 'X-Magpie-Usage-Admin': token }
+    const check = (ingestHost: string, ingestPort: number, requestHeaders: HeadersInit = headers) =>
+      fetch(url, { method: 'POST', headers: requestHeaders, body: JSON.stringify({ ingestHost, ingestPort }) })
+    const preflight = await fetch(url, { method: 'OPTIONS', headers: { Origin: 'null' } })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get('access-control-allow-headers')).toContain('X-Magpie-Usage-Admin')
+    expect((await check('192.168.1.100', 3494, { 'Content-Type': 'application/json' })).status).toBe(403)
+    expect((await check('192.168.1.100', 3494, { ...headers, Origin: 'https://unrelated.example' })).status).toBe(403)
+    expect((await check('127.0.0.1', 3494)).status).toBe(400)
+    expect((await check('192.168.1.100', 0)).status).toBe(400)
+    const local = Object.values(networkInterfaces()).flat().find(item => item?.family === 'IPv4' && isPrivateAddress(item.address))
+    if (!local) return
+    const existing = Bun.serve({ hostname: local.address, port: 0, development: false, fetch: () => new Response() })
+    const port = existing.port!
+    try {
+      expect(await (await check(local.address, port)).json()).toEqual({ status: 'occupied' })
+      diagnostics.setReceiver(existing.url)
+      expect(await (await check(local.address, port)).json()).toEqual({ status: 'active' })
+    } finally {
+      diagnostics.setReceiver()
+      await existing.stop(true)
+    }
+    expect(await (await check(local.address, port)).json()).toEqual({ status: 'available' })
+    expect(await (await check(local.address, port)).json()).toEqual({ status: 'available' })
+  } finally {
+    await server.stop(true)
+  }
+})
+
+test('loopback status reports the unconfigured state and rejects foreign origins', async () => {
   const diagnostics = createDiagnostics(revision)
-  diagnostics.update({ phase: 'migration_required' })
+  diagnostics.update({ phase: 'disabled' })
   const server = serveDiagnostics(diagnostics, 0)
   try {
     const url = new URL('api/status', server.url)
@@ -20,7 +63,7 @@ test('loopback status only reports migration and ready diagnostics and rejects f
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect(await response.json()).toEqual({
       schema: 'magpie-usage-hub/status-v1', loadedRevision: revision, appliedRevision: null,
-      phase: 'migration_required', role: null, cleanupAt: null, cleanupState: null, ledgerPresent: false, syncPhase: null, ready: false, hasMore: false,
+      phase: 'disabled', role: null, cleanupAt: null, cleanupState: null, ledgerPresent: false, syncPhase: null, ready: false, hasMore: false,
       collectorPhase: null, collectorFailure: null, collectorRetryAt: null,
       failure: null, lastAttemptAt: null, retryAt: null, lastPageAt: null, lastSyncedAt: null,
     })
@@ -133,7 +176,7 @@ test('source management requires its management page token', async () => {
     ...(method === 'POST' ? { body: '{"name":"fixture"}' } : {}),
   })
   try {
-    const page = await fetch(new URL('sources/', server.url))
+    const page = await fetch(new URL('configuration/', server.url))
     expect(page.status).toBe(200)
     expect(page.headers.get('access-control-allow-origin')).toBeNull()
     expect(page.headers.get('cache-control')).toBe('no-store')
@@ -174,7 +217,7 @@ test('source enrollment accepts a POST only from a page holding its enrollment t
   const diagnostics = createDiagnostics(revision, 'source')
   const server = serveDiagnostics(diagnostics, 0, undefined, undefined, directory)
   try {
-    const page = await fetch(new URL('?view=source&setup=1', server.url))
+    const page = await fetch(new URL('?view=source', server.url))
     const token = /name="usage-enrollment-token" content="([a-f0-9]{64})"/.exec(await page.text())?.[1]
     if (!token) throw new Error('missing fixture enrollment token')
     const url = new URL('api/source-enrollment', server.url)
@@ -223,30 +266,27 @@ test('source enrollment accepts a POST only from a page holding its enrollment t
   }
 })
 
-test('configuration legacy routes serve one composed document and all shared assets', async () => {
+test('serves the configuration document at one path and resolves its shared assets', async () => {
   const server = serveDiagnostics(createDiagnostics(revision), 0)
   try {
-    const routes = ['sources/', 'status/', '?to=sources', '?to=settings', '?to=status']
-    const documents = await Promise.all(routes.map(path => fetch(new URL(path, server.url))))
-    const bodies = await Promise.all(documents.map(response => response.text()))
-    for (const response of documents) {
-      expect(response.status).toBe(200)
-      expect(response.headers.get('content-type')).toContain('text/html')
-      expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'self'")
+    const url = new URL('configuration/?back=%3Fperiod%3D30d', server.url)
+    const response = await fetch(url)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('text/html')
+    expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'self'")
+    const body = await response.text()
+    expect(body).toContain('id="configuration-workspace"')
+    expect(body).toMatch(/<form id="settings-form"[\s\S]+id="timeZone"[\s\S]+<\/form>/)
+    for (const view of ['sources', 'settings', 'status']) {
+      expect(body).toContain(`href="#view=${view}" data-config-view="${view}"`)
     }
-    expect(bodies.every(body => body.includes('id="configuration-workspace"'))).toBe(true)
-    for (const body of bodies) {
-      expect(body).toMatch(/<form id="settings-form"[\s\S]+id="timeZone"[\s\S]+<\/form>/)
-      expect(body).toMatch(/href="[^"]*theme\.css"[\s\S]+href="[^"]*shared\.css"/)
+    const assets = [...body.matchAll(/<(?:link|script)\b[^>]*\b(?:src|href)="([^"]+)"/gu)]
+    expect(assets).toHaveLength(12)
+    for (const [, path] of assets) {
+      expect((await fetch(new URL(path, url))).status).toBe(200)
     }
-    expect(bodies.every(body => body.includes('data-config-view="sources"') && body.includes('data-config-view="settings"')
-      && body.includes('data-config-view="status"'))).toBe(true)
-    expect(bodies[0]).toContain('data-view="sources"')
-    expect(bodies[1]).toContain('data-view="status"')
-    expect(bodies[3]).toContain('data-view="settings"')
-    for (const path of ['configuration-navigation.js', 'configuration.js', 'configuration.css', 'sources/sources.js',
-      'sources/sources.css', 'status/status.js', 'status/status.css']) {
-      expect((await fetch(new URL(path, server.url))).status).toBe(200)
+    for (const path of ['sources/', 'status/', '?to=sources', '?to=settings', '?to=status', '?to=dashboard']) {
+      expect((await fetch(new URL(path, server.url))).status).toBe(404)
     }
   } finally {
     await server.stop(true)

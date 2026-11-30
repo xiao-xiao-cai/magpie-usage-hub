@@ -4,9 +4,9 @@ import { readOptions, readGatewayUrl } from '../../src/options.ts'
 
 const center = { schema: 2, enabled: true, role: 'center', center: {}, configRevision: crypto.randomUUID() }
 
-test('fresh and development-era installations wait for a role', () => {
+test('fresh installation and unrecognized config schemas wait for a role', () => {
   expect(readOptions(manifest.magpie.options)).toBeNull()
-  expect(readOptions({ enabled: true, collectionMode: 'native', role: 'center' })).toBeNull()
+  expect(readOptions({ ...center, schema: 99 })).toBeNull()
   expect(readOptions({ ...center, enabled: false })).toBeNull()
 })
 
@@ -29,11 +29,12 @@ test('center separates the loopback gateway from the private receiver', () => {
 })
 
 test('source configuration specifies a local file name and uses the actual host gateway', () => {
-  const options = { ...center, role: 'source', source: { enrollmentFile: 'office_1.json' } }
+  const enrollmentFile = `${'a'.repeat(64)}.json`
+  const options = { ...center, role: 'source', source: { enrollmentFile } }
   const waiting = readOptions({ ...options, source: {} }, '[::1]:4310')
   expect(waiting).toMatchObject({ role: 'source', timeoutMs: 30_000 })
   expect(waiting).not.toHaveProperty('enrollmentFile')
-  expect(readOptions(options, '[::1]:4310')).toMatchObject({ role: 'source', enrollmentFile: 'office_1.json', timeoutMs: 30_000 })
+  expect(readOptions(options, '[::1]:4310')).toMatchObject({ role: 'source', enrollmentFile, timeoutMs: 30_000 })
   expect(readOptions(options, '[::1]:4310')?.gateway.href).toBe('http://[::1]:4310/')
   for (const enrollmentFile of ['', null, '../secret.json', '/test.json', 'C:\\test.json', 'aux.json', 'a.json:stream']) {
     expect(() => readOptions({ ...options, source: { enrollmentFile } })).toThrow('invalid_enrollment_file')

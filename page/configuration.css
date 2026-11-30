@@ -68,15 +68,8 @@
 #source-panel .feedback { margin: 0; font-size: var(--text-secondary); overflow-wrap: anywhere; }
 
 .config-workspace:has(> .role-selection:not([hidden])) { padding: 16px; }
-.role-selection {
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) auto minmax(min-content, 1fr);
-  align-items: start;
-  inline-size: min(100%, 360px);
-  block-size: calc(100vh - 32px);
-  margin-inline: auto;
-}
-.role-card { grid-row: 2; padding: 16px; }
+.role-selection { inline-size: min(100%, 360px); margin-inline: auto; }
+.role-card { padding: 16px; }
 .role-card h1 { margin: 0 0 12px; font-size: 15px; font-weight: 600; text-align: center; }
 .role-card h1:focus { outline: none; }
 .role-options { display: grid; gap: 8px; }
@@ -96,19 +89,6 @@
 .role-name { display: block; font-weight: 600; }
 .role-option small { display: block; margin-block-start: 2px; color: var(--fg-2); font-size: var(--text-secondary); }
 .role-card .config-actions { justify-content: center; margin-block-start: 12px; }
-.role-guide {
-  grid-row: 3;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 4px 8px;
-  margin: 8px 0 0;
-  padding-block-end: 16px;
-  color: var(--control-fg);
-  font-size: var(--text-secondary);
-}
-.role-guide dt { color: var(--fg-2); font-weight: 600; }
-.role-guide dd { margin: 0; }
-
 @container (max-width: 520px) {
   .config-row { grid-template-columns: minmax(0, 1fr) minmax(0, 50%); gap: 4px 8px; }
   .config-row:is(.form-field, :has(> .config-switch)) { grid-template-columns: minmax(0, 1fr); }
@@ -131,13 +111,20 @@
 }
 
 .config-toolbar + .settings-content { padding-block-start: 4px; }
-.settings-head > h2 { flex-shrink: 0; }
 .revision { margin: 0; color: var(--muted); font: var(--text-label)/1.4 var(--code); overflow-wrap: anywhere; }
-.revision code { font: inherit; }
-.settings-meta { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 8px; min-width: 0; text-align: end; }
+.settings-content > .config-actions:has(> :not([hidden])) { margin-block-end: var(--section-gap); }
 #settings-message { margin: 0; border-block-start: 0; }
 #settings-message:not(:empty) { border-block-end: 1px solid var(--line-2); }
 #settings-recovery { margin: 0 2px 6px; }
+.listener-controls { display: flex; justify-content: flex-end; gap: 6px; }
+.listener-controls input { max-width: 8rem; }
+.listener-controls button { flex: none; white-space: nowrap; }
+.config-advanced .config-row { padding: 8px 0 0; min-height: 0; }
+.center-save-actions { margin-block-start: 8px; }
+@container (max-width: 520px) {
+  .listener-controls { justify-content: flex-start; }
+  .listener-controls input, .listener-controls button { min-height: 36px; }
+}
 
 :where(.settings-content) :is(.feedback, .difference) {
   color: var(--muted);
@@ -145,8 +132,6 @@
   font-size: var(--text-label);
   overflow-wrap: anywhere;
 }
-
-#migration-guide { margin-block-end: 6px; }
 
 .feedback[data-alert], .difference {
   color: var(--fg);

@@ -31,12 +31,12 @@ allowed-tools: Read, Edit, Write, Glob, Bash
 
 4. 改样式时用 Tab 到达控件并观察实际焦点。审查时指出可复现的不良结果。只要求审查时以审查意见交付。
 
-例如为轮询间隔添加表单时，先让 HTML 表达字段、单位和动作。以下只示范控件语义，字段的有效范围取自已确认的配置约定。
+例如为网关请求超时编写表单时，让 HTML 表达字段、单位、范围和动作。
 
 ```html
-<form id="poll-settings">
-  <label for="poll-interval">轮询间隔（秒）</label>
-  <input id="poll-interval" name="pollIntervalSec" type="number" step="any" required>
+<form id="gateway-settings">
+  <label for="requestTimeoutSec">网关请求超时（秒）</label>
+  <input id="requestTimeoutSec" name="requestTimeoutSec" type="number" min="1" max="120" step="1" required>
   <button type="submit">保存</button>
   <p role="status"></p>
 </form>

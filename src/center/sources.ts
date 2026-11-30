@@ -1,8 +1,7 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { lstat, readdir, rename, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readPrivateOrigin } from '../options.ts'
-import { protectedSubdirectory } from '../state/retention.ts'
 import { readStateJson, writeStateJson } from '../state/store.ts'
 import { readDigest, readRevision, readSourceId, readTimestamp } from '../sync/protocol.ts'
 import { failure, isRecord, jsonReply, readJsonBody } from './http.ts'
@@ -101,15 +100,6 @@ export async function openCenterManagement(directory: string, ingestOrigin: URL 
         ? { ...entry, seenAt: new Date().toISOString() } : entry) })
       throw new CenterFailure(409, 'source_pending_approval')
     })
-  }
-
-  async function enrollment(id: string) {
-    if (!ingestOrigin) throw new CenterFailure(409, 'receiver_disabled')
-    const token = randomBytes(32).toString('hex')
-    const enrollmentDir = (await protectedSubdirectory(directory, 'enrollments'))!
-    await writeStateJson(enrollmentDir, `${id}.json`, { version: 1, centerUrl: ingestOrigin.href,
-      centerId: ledger?.centerId ?? state.id, sourceId: id, token })
-    return createHash('sha256').update(token, 'ascii').digest('hex')
   }
 
   function issueInvitation(sourceId: string) {
@@ -220,7 +210,7 @@ export async function openCenterManagement(directory: string, ingestOrigin: URL 
       }
       if (!ledger && state.registrations.length >= pendingLimit) throw new CenterFailure(409, 'source_limit_reached')
       if (!ingestOrigin) throw new CenterFailure(409, 'receiver_disabled')
-      // Keep the existing digest column populated until a source redeems an invitation.
+      // A source receives its reporting credential when it redeems an invitation.
       const registration = { id: sourceId, name, enabled: true, digest: randomBytes(32).toString('hex'), seenAt: null }
       if (ledger) ledger.editSource({ revision: currentRevision, action, registration })
       else await saveState({ ...state, revision: randomUUID(), registrations: [...state.registrations, registration] })
@@ -232,7 +222,7 @@ export async function openCenterManagement(directory: string, ingestOrigin: URL 
       onLedger(ledger)
       return jsonReply(describe())
     }
-    if (id === 'local' || (action !== 'update' && action !== 'rotate' && action !== 'invite')) {
+    if (id === 'local' || (action !== 'update' && action !== 'invite')) {
       throw new CenterFailure(400, 'invalid_source')
     }
     const record = ledger ? ledger.getSources().find(source => source.id === id) : state.registrations.find(source => source.id === id)
@@ -244,11 +234,10 @@ export async function openCenterManagement(directory: string, ingestOrigin: URL 
     const name = body.name === undefined ? record.name : readName(body.name)
     const enabled = body.enabled === undefined ? record.enabled : body.enabled
     if (!name || typeof enabled !== 'boolean') throw new CenterFailure(400, 'invalid_source')
-    const digest = action === 'rotate' ? await enrollment(id) : undefined
-    if (ledger) ledger.editSource({ action: 'update', id, name, enabled, digest, revision: currentRevision })
+    if (ledger) ledger.editSource({ action: 'update', id, name, enabled, revision: currentRevision })
     else await saveState({ ...state, revision: randomUUID(), registrations: state.registrations.map(entry => entry.id === id
-      ? { ...entry, name, enabled, digest: digest ?? entry.digest, seenAt: digest ? null : entry.seenAt } : entry) })
-    if (digest || !enabled) invitations.delete(id)
+      ? { ...entry, name, enabled } : entry) })
+    if (!enabled) invitations.delete(id)
     return jsonReply(describe())
   }
 

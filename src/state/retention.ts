@@ -100,10 +100,6 @@ export async function applyLedgerRetention(
         await unlink(join(path, 'center-state.json')).catch(error => {
           if (!isRecord(error) || error.code !== 'ENOENT') throw error
         })
-        const exports = await protectedSubdirectory(path, 'enrollments', false)
-        if (exports) for (const name of await readdir(exports)) {
-          if (/^(?:[0-9a-f-]{36}\.json|\.[0-9a-f-]{36}\.json\.[0-9a-f-]{36}\.tmp)$/u.test(name)) await unlink(join(exports, name))
-        }
       }
       const done = { ...task, done: true }
       await writeStateJson(directory, cleanupFile, done)

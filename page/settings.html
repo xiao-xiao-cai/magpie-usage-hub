@@ -21,12 +21,6 @@
 
     <section class="settings-content" aria-label="中心设置">
       <div class="config-actions"><a id="change-role" class="quiet" href="index.html?role=choose">更改设备角色</a><a id="local-collection-link" class="quiet" href="#view=sources" data-config-view="sources" hidden>配置中心本机采集</a></div>
-      <header class="config-group-head settings-head">
-        <h2 id="collection-heading" class="group-label">本机网关</h2>
-        <div class="settings-meta">
-          <p id="settings-revision" class="revision" hidden>保存修订 <code id="revision-value"></code></p>
-        </div>
-      </header>
       <div id="settings-recovery" hidden>
         <ul id="options-difference" class="difference" hidden></ul>
         <div class="config-actions">
@@ -38,10 +32,11 @@
       <form id="settings-form" novalidate>
         <fieldset id="settings-fields" disabled aria-label="中心设置">
           <section class="config-group" aria-labelledby="collection-heading">
+            <header class="config-group-head"><h2 id="collection-heading" class="group-label">本机网关</h2></header>
             <div class="panel config-card">
               <p id="settings-message" class="config-card-body feedback status-text" role="status" data-tone="pending">正在读取设置…</p>
               <div class="form-field config-row">
-                <div><label for="centerGatewayUrl">中心本机网关</label><small id="gateway-hint">留空时使用中心宿主的回环网关。</small></div>
+                <div><label for="centerGatewayUrl">网关地址</label><small id="gateway-hint">留空时使用本机回环网关。</small></div>
                 <input id="centerGatewayUrl" type="url" placeholder="http://127.0.0.1:3425" autocomplete="off" spellcheck="false" aria-describedby="gateway-hint">
               </div>
               <div class="form-field config-row">
@@ -54,21 +49,34 @@
             <header class="config-group-head"><h2 id="remote-heading" class="group-label">来源上报</h2></header>
             <div class="panel config-card">
               <div class="form-field config-row">
-                <div><label for="ingestHost">监听 IP</label><small id="ingest-hint">填写来源可访问的中心私网 IP。留空时关闭来源接收。</small></div>
-                <input id="ingestHost" type="text" autocomplete="off" spellcheck="false" placeholder="10.0.0.2" aria-describedby="ingest-hint">
+                <div><label for="ingestHost">监听 IP</label><small id="ingest-hint">填写中心的私网 IP。留空时关闭接收。</small></div>
+                <input id="ingestHost" type="text" autocomplete="off" spellcheck="false" placeholder="192.168.1.100" aria-describedby="ingest-hint">
               </div>
               <div class="form-field config-row">
                 <label for="ingestPort">监听端口</label>
-                <input id="ingestPort" type="number" min="1" max="65535" step="1" value="3494" required>
+                <div class="listener-controls">
+                  <input id="ingestPort" type="number" min="1" max="65535" step="1" value="3494" required>
+                  <button id="test-listener" type="button" aria-describedby="listener-result" disabled>测试端口</button>
+                </div>
               </div>
+              <p id="listener-result" class="config-card-body feedback status-text" role="status">请在 Magpie Web 中测试端口。</p>
               <div class="form-field config-row">
-                <div><label for="sourceAllowedCidrs">允许上报的私网范围</label><small id="source-range-hint">填写中心看到的来源地址，多个 CIDR 用逗号或空格分隔。</small></div>
-                <input id="sourceAllowedCidrs" type="text" maxlength="2048" placeholder="10.0.0.5/32, fd00::5/128" autocomplete="off" spellcheck="false" aria-describedby="source-range-hint">
+                <div><label for="sourceAllowedCidrs">允许上报的私网范围</label><small id="source-range-hint">填写中心能看到的来源 CIDR，多个用逗号或空格分隔。</small></div>
+                <input id="sourceAllowedCidrs" type="text" maxlength="2048" placeholder="192.168.1.101/32" autocomplete="off" spellcheck="false" aria-describedby="source-range-hint">
               </div>
-              <div class="form-field config-row">
-                <div><label for="reportUrl">接入码中的中心地址</label><small id="report-url-hint">留空使用监听地址。端口映射或 HTTPS 反代时填写来源实际访问的根地址。</small></div>
-                <input id="reportUrl" type="url" placeholder="https://10.0.0.2:443" autocomplete="off" spellcheck="false" aria-describedby="report-url-hint">
-              </div>
+              <dl class="config-rows">
+                <div class="config-row">
+                  <dt>接入地址<small id="report-address-hint" hidden></small></dt>
+                  <dd><code id="report-address">—</code></dd>
+                </div>
+              </dl>
+              <details id="report-advanced" class="config-card-body config-advanced">
+                <summary class="disclosure">高级设置</summary>
+                <div class="form-field config-row">
+                  <div><label for="reportUrl">覆盖接入地址</label><small id="report-url-hint">端口映射或 HTTPS 反代时，填写来源访问的私网根地址。</small></div>
+                  <input id="reportUrl" type="url" placeholder="https://192.168.1.100:443" autocomplete="off" spellcheck="false" aria-describedby="report-url-hint">
+                </div>
+              </details>
             </div>
           </section>
           <section class="config-group" aria-labelledby="display-heading">
@@ -78,8 +86,8 @@
               <input id="timeZone" class="config-input-short" type="text" placeholder="Asia/Shanghai" autocomplete="off" spellcheck="false">
             </div>
           </section>
-          <div class="config-card-body config-actions" id="center-setup-actions" hidden>
-            <a class="quiet" href="index.html?role=choose">返回角色选择</a>
+          <div class="config-actions center-save-actions" id="center-setup-actions" hidden>
+            <a id="center-setup-back" class="quiet" href="index.html?role=choose" hidden>返回角色选择</a>
             <button type="submit" class="primary">保存中心设置</button>
           </div>
         </fieldset>

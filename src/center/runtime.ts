@@ -75,6 +75,7 @@ export async function startCenter(directory: string, options: CenterOptions, dia
     const ledger = management.currentLedger()
     if (ledger) updateLocal(ledger)
     const issue = management.ledgerIssue()
+    diagnostics.setReceiver(receiver && origin ? origin : undefined)
     diagnostics.update({ phase: 'ready', ready: true, appliedRevision: diagnostics.getStatus().loadedRevision,
       failure: issue ? { stage: 'state', code: issue } : null, retryAt: null, ledgerPresent: ledger !== undefined })
     logRuntime({ status: 'center_ready', receiving: receiver !== undefined })
@@ -85,6 +86,7 @@ export async function startCenter(directory: string, options: CenterOptions, dia
   return {
     dashboard, manage: management.manage,
     async close() {
+      diagnostics.setReceiver()
       if (receiver) await receiver.stop(true)
       collector?.abort()
       await collectorTask

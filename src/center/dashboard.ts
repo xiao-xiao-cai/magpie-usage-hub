@@ -8,7 +8,7 @@ type Binding = string | number
 type Query = { sourceId: string | null; model: string | null; via: string | null; range: Range }
 type Totals = {
   calls: number; input: number; output: number; cacheRead: number; cacheWrite: number
-  reasoning: number; cost: number; unpriced: number; cacheUnknownCalls: number
+  reasoning: number; cost: number; priced: number; unpriced: number; cacheUnknownCalls: number
 }
 type WeekHour = { slot: number; tokens: number; calls: number }
 type Position = { timeMs: number; sourceId: string; rowKey: string }
@@ -22,7 +22,7 @@ const queryParameters = ['sourceId', 'model', 'via', 'period', 'from', 'to']
 const staleAfterMs = 3 * 60_000
 const emptyTotals: Totals = {
   calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0,
-  cost: 0, unpriced: 0, cacheUnknownCalls: 0,
+  cost: 0, priced: 0, unpriced: 0, cacheUnknownCalls: 0,
 }
 const metrics = `
     COALESCE(SUM(1 - handed_on), 0) AS calls,
@@ -32,6 +32,7 @@ const metrics = `
     COALESCE(SUM(cache_write), 0) AS cacheWrite,
     COALESCE(SUM(reasoning), 0) AS reasoning,
     COALESCE(SUM(cost), 0) AS cost,
+    COUNT(cost) AS priced,
     COALESCE(SUM(CASE WHEN input + output > 0 AND cost IS NULL THEN 1 ELSE 0 END), 0) AS unpriced,
     COALESCE(SUM(cache_unknown), 0) AS cacheUnknownCalls`
 
@@ -46,7 +47,7 @@ function readQuery(params: URLSearchParams, calendar: ReturnType<typeof createCa
   const via = params.get('via')
   if (sourceId !== null && sourceId !== 'local' && !readSourceId(sourceId)) return null
   if (model !== null && (model.length > 512 || /[\u0000-\u001f\u007f]/u.test(model))) return null
-  if (via !== null && via !== 'through' && via !== 'direct' && via !== 'session' && via !== 'conversation') return null
+  if (via !== null && via !== 'through' && via !== 'direct' && via !== 'conversation') return null
 
   const period = params.get('period')
   if (params.has('from') || params.has('to')) {
@@ -68,7 +69,7 @@ function dimensionFilter(query: Query) {
   }
   if (query.via !== null) {
     conditions.push('via = ?')
-    values.push(query.via === 'conversation' || query.via === 'session' ? 'direct' : query.via)
+    values.push(query.via === 'conversation' ? 'direct' : query.via)
   }
   return { sql: conditions.map(condition => ` AND ${condition}`).join(''), values }
 }

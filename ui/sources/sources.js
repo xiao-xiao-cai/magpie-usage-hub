@@ -442,11 +442,7 @@
     controls()
   })
   byId('resume-management').addEventListener('click', () => {
-    const target = new URL(config.url(''), window.location.href)
-    target.searchParams.set('to', 'sources')
-    if (back) target.searchParams.set('back', back)
-    target.hash = config.sourceHash()
-    window.location.assign(target.href)
+    config.reopenSources()
   })
   byId('add-source').addEventListener('click', () => {
     if (byId('add-source').disabled) return

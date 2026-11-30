@@ -10,12 +10,12 @@
 
 ## 核对公开资料与产物
 
-- README 应反映候选版本的实际状态、可用功能和验证范围。随首发提供插件包时，补齐安装、权限、配置、升级、停用等用户需要的信息。
+- README 应反映候选版本的实际状态、可用功能和验证范围。随首发提供插件包时，补齐安装、权限、配置、停用等用户需要的信息。
 - 如果首发包含可分发插件，核对版本、提交、标签和打包范围。npm 候选可用 `npm pack --dry-run --ignore-scripts --json` 检查清单，并用实际产物在隔离 Magpie 试装。通过 Git 分发时，用将公开的固定提交试装。
 
 ## 发布后的应用内安装
 
-- **GitHub Release。** 在发布提交上执行 `npm pack --ignore-scripts`，核对实际归档及 SHA-256。把该归档上传到与包版本对应的 `v<版本>` Release。用户用 npm 安装归档 URL，再把安装后的包目录添加到 Magpie。也可从安装框用 `github:组织/仓库#v<版本>` 安装该标签。[下载与安装](../README.md#在-docker-中心安装)
+- **GitHub Release。** 在发布提交上执行 `npm pack --ignore-scripts`，核对实际归档及 SHA-256。把该归档上传到与包版本对应的 `v<版本>` Release。用户用 npm 安装归档 URL，再把安装后的包目录添加到 Magpie。也可从安装框用 `github:组织/仓库#v<版本>` 安装该标签。[安装与试用](../README.md#安装与试用)
 - **npm 公共注册表。** 有发布权限的维护者使用 `npm publish <已核对的归档> --access public` 发布。用注册表回读核对包名、版本和完整性后，用户可在 Magpie 安装框用 `npm:magpie-usage-hub` 安装。以 npm 包名安装的版本按注册表版本号提示更新。[npm 发布文档](https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages/) · [Magpie 插件安装与更新](https://usemagpie.ai/docs/zh/plugins#run)
 
 ## 公开和确认结果

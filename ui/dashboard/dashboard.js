@@ -1,7 +1,7 @@
 const byId = id => document.getElementById(id)
 const queryToken = document.querySelector('meta[name="usage-query-token"]')?.content
 const host = window.usageHubHost
-const { compactCount, cost, duration, createTimeFormats, createRangeClock } = window.usageHubFormat
+const { compactCount, cost, summaryAmount, duration, createTimeFormats, createRangeClock } = window.usageHubFormat
 let number = new Intl.NumberFormat('zh-CN')
 const viaNames = { through: '网关', direct: '本机会话' }
 const callsNotes = { through: '按设备账本汇总原生网关请求', conversation: '按设备账本汇总原生会话请求', all: '全部分项，同次业务调用可能重叠' }
@@ -67,9 +67,9 @@ function updateNavigation() {
   if (state.detailFrom) { params.set('detailFrom', state.detailFrom); params.set('detailTo', state.detailTo) }
   const search = usageHubOptions.dashboardSearch(`?${params}`)
   if (search !== location.search) history.replaceState(null, '', search)
-  const settings = `../sources/?${new URLSearchParams({ back: search })}`
+  const settings = `../configuration/?${new URLSearchParams({ back: search })}#view=sources`
   byId('settings').href = settings
-  byId('register').href = `${settings}#add`
+  byId('register').href = `${settings}&add=`
   for (const [group, options] of [['view', ['overview', 'details']], ['period', periods], ['metric', metrics], ['chart', chartStyles]]) {
     for (const option of options) byId(`${group}-${option}`).setAttribute('aria-pressed', String(state[group] === option))
   }
@@ -161,7 +161,7 @@ function appendTime(parent, value, today) {
   parent.append(time)
 }
 
-function emptyTotals() { return { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0, unpriced: 0, cacheUnknownCalls: 0 } }
+function emptyTotals() { return { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0, priced: 0, unpriced: 0, cacheUnknownCalls: 0 } }
 function addTotals(sum, totals) { for (const key of Object.keys(sum)) sum[key] += totals[key] ?? 0 }
 
 function combine(sources, field, key) {
@@ -292,7 +292,7 @@ function showExactTooltip(event) {
   tooltipAnchor = anchor
   exactTooltip.textContent = anchor.getAttribute('data-exact')
   exactTooltip.hidden = false
-  placePopup(exactTooltip, anchor, false)
+  placePopup(exactTooltip, anchor)
 }
 
 function leaveExactTooltip(event) {
@@ -334,10 +334,11 @@ function sourceCard(source, denominator) {
   const name = element('span', source.name, 'source-name')
   const totals = source.totals
   const amount = element('strong', source.hasPublishedData ? metricText(totals) : '—', 'source-value')
+  const billed = summaryAmount(totals)
   const secondaryMetrics = [
     ...(state.metric === 'tokens' ? [] : [`${compactCount(tokens(totals))} Token`]),
     ...(state.metric === 'calls' ? [] : [`${compactCount(totals.calls)} 次`]),
-    ...(state.metric === 'cost' ? [] : [`${cost(totals.cost, totals.unpriced)} 已计价`]),
+    ...(state.metric === 'cost' || billed === null ? [] : [`${cost(billed)} 已计价`]),
     ...(totals.unpriced ? [unpricedText(totals.unpriced)] : []),
   ]
   const status = sourceProgress[source.freshness]
@@ -428,7 +429,7 @@ function modelRow(item, peak, index, cacheUnknown) {
   track.append(fill)
   const amount = numericNode('span', compactCount(tokenCount), number.format(tokenCount), 'Token')
   amount.classList.add('model-tokens')
-  const charge = cost(totals.cost, onlyUnpriced(totals))
+  const charge = cost(summaryAmount(totals))
   const fee = element('span', charge !== '—' && totals.unpriced ? `${charge}+` : charge, 'model-fee')
   if (charge === '—') fee.classList.add('muted')
   if (totals.unpriced) {
@@ -470,9 +471,8 @@ function modelRow(item, peak, index, cacheUnknown) {
 }
 
 function metricValue(totals) { return state.metric === 'tokens' ? tokens(totals) : totals[state.metric] }
-function onlyUnpriced(totals) { return totals.unpriced > 0 && totals.unpriced === totals.calls }
 function metricText(totals, format = compactCount) {
-  if (state.metric === 'cost') return cost(totals.cost, totals.unpriced)
+  if (state.metric === 'cost') return cost(summaryAmount(totals))
   return `${format(metricValue(totals))} ${state.metric === 'tokens' ? 'Token' : '次'}`
 }
 
@@ -482,7 +482,7 @@ function inspectPoint(index) {
   const point = chartPoints[selectedPoint]
   const totals = point.totals
   const time = formatRange(point.from, point.to)
-  const billed = cost(totals.cost, onlyUnpriced(totals))
+  const billed = cost(summaryAmount(totals))
   const charge = billed === '—' ? '暂无已计价费用' : `${billed} 已计价`
   const values = format => `${format(tokens(totals))} Token · 输入 ${format(totals.input)} · 输出 ${format(totals.output)} · ${format(totals.calls)} 次 · ${charge} · ${unpricedText(totals.unpriced)}`
   byId('point-time').textContent = time
@@ -520,9 +520,23 @@ function renderChart() {
   const values = chartPoints.map(point => metricValue(point.totals))
   const max = Math.max(...values)
   const bars = state.chart === 'bars'
-  const unpriced = chartPoints.some(point => onlyUnpriced(point.totals))
-    && chartPoints.every(point => !point.totals.calls || onlyUnpriced(point.totals))
-  const peak = state.metric === 'cost' ? cost(max, unpriced) : `${compactCount(max)} ${state.metric === 'tokens' ? 'Token' : '次'}`
+  const ticks = max ? [max, max / 2, 0] : [0]
+  let peak
+  let axisLabels
+  if (state.metric === 'cost') {
+    let priced = 0
+    let unpriced = 0
+    for (const { totals } of chartPoints) {
+      priced += totals.priced
+      unpriced += totals.unpriced
+    }
+    const amount = summaryAmount({ cost: max, priced, unpriced })
+    peak = cost(amount)
+    axisLabels = ticks.map(value => cost(amount === null ? null : value, true))
+  } else {
+    peak = `${compactCount(max)} ${state.metric === 'tokens' ? 'Token' : '次'}`
+    axisLabels = ticks.map(value => compactCount(Math.round(value)))
+  }
   byId('chart').setAttribute('data-chart', state.chart)
   byId('chart-peak').textContent = peak === '—' ? '暂无已计价费用' : `峰值 ${peak}`
   byId('trend-bars').hidden = !bars
@@ -547,8 +561,7 @@ function renderChart() {
     byId('trend-area').setAttribute('d', values.length > 1 ? `${line}L1000 120H0Z` : '')
   }
   byId('plot').setAttribute('aria-valuemax', String(values.length))
-  const ticks = max ? [max, max / 2, 0] : [0]
-  byId('y-axis').replaceChildren(...ticks.map(value => element('span', state.metric === 'cost' ? cost(value, max ? 0 : unpriced, true) : compactCount(Math.round(value)))))
+  byId('y-axis').replaceChildren(...axisLabels.map(label => element('span', label)))
   const indices = [...new Set([0, Math.floor((values.length - 1) / 2), values.length - 1])]
   const multiDay = timestamp(usage.range.to) - timestamp(usage.range.from) > 86_400_000
   byId('x-axis').replaceChildren(...indices.map(index => {
@@ -682,7 +695,7 @@ function renderBilling() {
     if (item) addTotals(totals, item.totals)
   }
   byId('billing').hidden = state.view === 'details' && Boolean(state.detailFrom)
-  byId('billed').textContent = sources.some(source => source.hasPublishedData) ? cost(totals.cost, totals.unpriced) : '—'
+  byId('billed').textContent = sources.some(source => source.hasPublishedData) ? cost(summaryAmount(totals)) : '—'
   byId('unpriced').hidden = !totals.unpriced
   byId('unpriced').textContent = unpricedText(totals.unpriced)
 }
@@ -694,7 +707,6 @@ function render() {
   const published = sources.some(source => source.hasPublishedData)
   const totals = emptyTotals()
   for (const source of sources) addTotals(totals, source.totals)
-  byId('register-banner').hidden = !(usage.sources.length === 1 && usage.sources[0].id === 'local')
   renderBilling()
   compactValue(byId('kpi-tokens'), published ? tokens(totals) : null, 'Token')
   const tokenNote = format => published ? `输入 ${format(totals.input)} · 输出 ${format(totals.output)}` : '输入 — · 输出 —'
@@ -719,8 +731,16 @@ function render() {
   const models = renderLists(sources)
   renderHeatmap(sources)
   byId('usage-empty').hidden = models.length > 0
-  byId('usage-empty-title').textContent = published ? '此时段暂无用量' : '用量准备中'
-  byId('usage-empty-hint').textContent = published ? '可切换统计时段或来源。' : '首次同步完成后，此处会显示统计结果。'
+  if (published) {
+    byId('usage-empty-title').textContent = '此时段暂无用量'
+    byId('usage-empty-hint').textContent = '可切换统计时段或来源。'
+  } else if (usage.sources.every(source => source.id === 'local')) {
+    byId('usage-empty-title').textContent = '尚无用量'
+    byId('usage-empty-hint').textContent = '在「来源分布」添加设备。'
+  } else {
+    byId('usage-empty-title').textContent = '用量准备中'
+    byId('usage-empty-hint').textContent = '首次同步完成后，此处会显示统计结果。'
+  }
   const names = models.map(item => item.model)
   if (state.model !== null && !names.includes(state.model)) names.push(state.model)
   setOptions('model', [['', '全部模型'], ...names.map(name => [`model:${name}`, name || '未标注模型'])], state.model === null ? '' : `model:${state.model}`)
@@ -847,7 +867,6 @@ async function refresh(startupRetries = 0, pinnedRange) {
   } else {
     byId('results').hidden = true
     byId('billing').hidden = true
-    byId('register-banner').hidden = true
     resetRows()
   }
   byId('loading').hidden = sameScope

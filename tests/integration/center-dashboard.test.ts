@@ -45,7 +45,8 @@ test('queries native local and remote usage by device and provenance', async () 
     ])
     const dashboard = createDashboard(ledger, 'America/New_York')
     const before = await (await request(dashboard, 'usage', { ...window, sourceId: windows })).json()
-    expect(before.sources[0]).toMatchObject({ transport: 'push', phase: 'backfill', freshness: 'new', hasPublishedData: false })
+    expect(before.sources[0]).toMatchObject({ transport: 'push', phase: 'backfill', freshness: 'new', hasPublishedData: false,
+      totals: { priced: 0, unpriced: 0 } })
     expect(before.sources[0].heatmap).toEqual([])
     commit(ledger, windows, [remoteRow(1, 'through', { input: 42 }), remoteRow(2, 'direct', { model: 'session', input: 5 })])
     ledger.db.run('UPDATE sources SET last_seen_at = ? WHERE id = ?', ['2026-01-01T00:00:00Z', windows])
@@ -56,12 +57,14 @@ test('queries native local and remote usage by device and provenance', async () 
     const [local, remote] = result.sources
     expect(local).toMatchObject({ transport: 'local' })
     expect(local.totals).toEqual({ calls: 3, input: 30, output: 6, cacheRead: 12, cacheWrite: 16,
-      reasoning: 4, cost: 0.125, unpriced: 1, cacheUnknownCalls: 1 })
+      reasoning: 4, cost: 0.125, priced: 2, unpriced: 1, cacheUnknownCalls: 1 })
     expect(local.buckets).toHaveLength(25)
-    expect(local.buckets[1]).toMatchObject({ from: '2026-11-01T01:00:00.000-04:00', to: '2026-11-01T01:00:00.000-05:00', totals: { calls: 0, input: 10 } })
+    expect(local.buckets[1]).toMatchObject({ from: '2026-11-01T01:00:00.000-04:00', to: '2026-11-01T01:00:00.000-05:00',
+      totals: { calls: 0, input: 10, cost: 0, priced: 1, unpriced: 0 } })
     expect(local.buckets[2]).toMatchObject({ from: '2026-11-01T01:00:00.000-05:00', to: '2026-11-01T02:00:00.000-05:00', totals: { calls: 2, input: 10 } })
     expect(local.heatmap).toEqual([{ slot: 144, tokens: 12, calls: 1 }, { slot: 145, tokens: 24, calls: 2 }])
-    expect(local.models).toMatchObject([{ model: 'other', totals: { calls: 2 } }, { model: 'sample', totals: { calls: 1 } }])
+    expect(local.models).toMatchObject([{ model: 'other', totals: { calls: 2, priced: 0, unpriced: 1 } },
+      { model: 'sample', totals: { calls: 1, priced: 2, unpriced: 0 } }])
     expect(local.coverage).toEqual({ from: result.range.from, to: result.range.to })
     expect(remote).toMatchObject({ id: windows, transport: 'push', phase: 'sync', freshness: 'offline',
       totals: { calls: 2, input: 47 }, lastSyncedAt: expect.any(String) })
@@ -116,8 +119,8 @@ test('conversation combines local and remote native sessions in every selection'
     const dashboard = createDashboard(ledger, 'America/New_York')
     const selection = { ...window, via: 'conversation' }
     const summary = await (await request(dashboard, 'usage', { ...selection, bucket: 'hour' })).json()
-    const center = { calls: 3, input: 120, output: 34, cacheRead: 46, cacheWrite: 18, reasoning: 10, cost: 0.25, unpriced: 1 }
-    const remote = { calls: 2, input: 20, cost: 0.25, unpriced: 0 }
+    const center = { calls: 3, input: 120, output: 34, cacheRead: 46, cacheWrite: 18, reasoning: 10, cost: 0.25, priced: 2, unpriced: 1 }
+    const remote = { calls: 2, input: 20, cost: 0.25, priced: 2, unpriced: 0 }
     expect(summary.sources).toMatchObject([{ id: 'local', totals: center, models: [{ model: 'sample', totals: center }] },
       { id: windows, totals: remote, models: [{ model: 'comparison' }, { model: 'sample' }] }])
     expect(summary.sources[0].buckets[1].totals).toMatchObject(center)
@@ -131,9 +134,12 @@ test('conversation combines local and remote native sessions in every selection'
     const readPage = async (extra: Record<string, string> = {}) =>
       (await request(dashboard, 'usage/rows', { ...selection, limit: '2', ...extra })).json()
     const first = await readPage()
-    for (const via of ['through', 'direct', 'session']) {
+    for (const via of ['through', 'direct']) {
       expect(await readPage({ page: first.nextPage, via })).toEqual({ error: { code: 'invalid_page' } })
     }
+    const invalid = await request(dashboard, 'usage', { ...selection, via: 'session' })
+    expect(invalid.status).toBe(400)
+    expect(await invalid.json()).toEqual({ error: { code: 'invalid_query' } })
     const second = await readPage({ page: first.nextPage })
     const third = await readPage({ page: second.nextPage })
     expect(third.nextPage).toBe(null)
@@ -159,13 +165,13 @@ test('includes explicitly priced records and applies the native missing-price ru
     const response = await request(dashboard, 'usage', { ...window, bucket: 'hour' })
     expect(response.status).toBe(200)
     const { sources } = await response.json()
-    const expected = { cost: 0.125, unpriced: 0, cacheRead: 3, cacheWrite: 4 }
+    const expected = { cost: 0.125, priced: 1, unpriced: 0, cacheRead: 3, cacheWrite: 4 }
     const remote = sources.find((source: { id: string }) => source.id === windows)
     expect(remote.totals).toMatchObject(expected)
     expect(remote.models).toMatchObject([{ model: 'sample', totals: expected }])
     expect(remote.buckets[1].totals).toMatchObject(expected)
-    expect(remote.buckets[0].totals).toMatchObject({ cost: 0, unpriced: 0 })
-    expect(sources.find((source: { id: string }) => source.id === 'local').totals).toMatchObject({ cost: 0.125, unpriced: 0 })
+    expect(remote.buckets[0].totals).toMatchObject({ cost: 0, priced: 0, unpriced: 0 })
+    expect(sources.find((source: { id: string }) => source.id === 'local').totals).toMatchObject({ cost: 0.125, priced: 1, unpriced: 0 })
   } finally {
     ledger.db.close()
   }

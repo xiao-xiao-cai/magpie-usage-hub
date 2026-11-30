@@ -2,12 +2,12 @@
   const workspace = document.getElementById('configuration-workspace')
   const options = window.usageHubOptions
   const host = window.usageHubHost
-  const service = new URL(workspace.dataset.service, window.location.href)
+  const service = new URL('../', window.location.href)
   const panels = new Map()
   const links = [...workspace.querySelectorAll('[data-config-view]')]
   const dashboard = document.getElementById('back-dashboard')
   const back = host.backSearch()
-  const returnUrl = new URL('?to=dashboard', service)
+  const returnUrl = new URL(service)
   if (back) returnUrl.searchParams.set('back', back)
   dashboard.href = returnUrl.href
   let current
@@ -21,14 +21,14 @@
     const { hash } = window.location
     const params = new URLSearchParams(hash.slice(1))
     const selected = params.get('view')
-    const view = panels.has(selected) ? selected : workspace.dataset.view
-    return { view, hash: view === 'sources' ? options.sourceFragment(hash) : '',
+    const view = panels.has(selected) ? selected : 'sources'
+    return { view, hash: selected === 'sources' ? options.sourceFragment(hash) : '',
       revision: view === 'status' ? options.revision(params.get('revision')) : '' }
   }
 
   function address(view, fragment = '', expectedRevision = '') {
-    const params = new URLSearchParams(fragment.slice(1))
-    params.set('view', view)
+    const params = new URLSearchParams({ view })
+    for (const [key, value] of new URLSearchParams(fragment.slice(1))) params.set(key, value)
     if (view === 'status' && expectedRevision) params.set('revision', expectedRevision)
     return `#${params}`
   }
@@ -98,6 +98,17 @@
         replaceHash(address('sources', sourceHash))
       }
       if (current) updateLinks()
+    },
+    reopenSources() {
+      const target = new URL('configuration/', service)
+      if (back) target.searchParams.set('back', back)
+      target.hash = address('sources', sourceHash)
+      if (target.search !== window.location.search) {
+        window.location.replace(target.href)
+        return
+      }
+      if (target.hash !== window.location.hash) replaceHash(target.hash)
+      window.location.reload()
     },
     setRevision(value) { revision = value; if (current) updateLinks() },
     saved(value) {

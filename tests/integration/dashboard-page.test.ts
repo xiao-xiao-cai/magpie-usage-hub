@@ -10,13 +10,13 @@ const options = readFileSync(new URL('../../page/options.js', import.meta.url), 
 const queryToken = 'e'.repeat(64)
 const observedAt = '2026-11-27T10:00:00.000Z'
 const range = { from: '2026-11-27T00:00:00.000Z', to: '2026-11-27T02:00:00.000Z', timeZone: 'Asia/Shanghai' }
-const totals = { calls: 2, input: 11, output: 12, cacheRead: 4, cacheWrite: 3, reasoning: 2, cost: 0.001, unpriced: 1, cacheUnknownCalls: 1 }
-const empty = { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0, unpriced: 0, cacheUnknownCalls: 0 }
+const totals = { calls: 2, input: 11, output: 12, cacheRead: 4, cacheWrite: 3, reasoning: 2, cost: 0.001, priced: 1, unpriced: 1, cacheUnknownCalls: 1 }
+const empty = { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0, priced: 0, unpriced: 0, cacheUnknownCalls: 0 }
 const middle = '2026-11-27T01:00:00.000Z'
 const buckets = [{ from: range.from, to: middle, totals }, { from: middle, to: range.to, totals }]
 const local = { id: 'local', name: '中心本机', transport: 'local', freshness: 'current', lastSyncedAt: observedAt, hasPublishedData: true,
   coverage: { from: range.from, to: range.to }, totals, buckets, models: [{ model: '', totals }], gap: null }
-const windows = { ...local, id: '01ed2b80-c848-48f1-b7a2-5852505416d5', name: 'Windows 合成来源', transport: 'native',
+const windows = { ...local, id: '01ed2b80-c848-48f1-b7a2-5852505416d5', name: 'Windows 合成来源', transport: 'push',
   lastPageAt: observedAt }
 const waiting = { ...windows, freshness: 'new', hasPublishedData: false, totals: empty, buckets: [], models: [] }
 const row = { sourceId: windows.id, model: '', t: '2026-11-27T08:00:00+08:00', via: 'direct', handedOn: false,
@@ -184,7 +184,7 @@ describe('dashboard page', () => {
     expect(ui.control('heatmap-empty').textContent).toBe('此时段暂无用量。')
   })
 
-  test('defaults legacy and invalid chart links to bars and keeps the inspected bucket when switching shapes', async () => {
+  test('defaults invalid chart selections to bars and keeps the inspected bucket when switching shapes', async () => {
     const ui = dashboardHarness('?chart=invalid&bucket=hour')
     expect(ui.control('chart-bars').getAttribute('aria-pressed')).toBe('true')
     expect(new URLSearchParams(ui.location.search).has('chart')).toBe(false)
@@ -225,19 +225,27 @@ describe('dashboard page', () => {
     expect(ui.control('plot').getAttribute('aria-valuenow')).toBe('96')
     ui.click('refresh')
     const unpriced = { ...empty, calls: 2, unpriced: 2 }
-    await ui.reply(1, { range, sources: [{ ...local, buckets: [{ ...range, totals: unpriced }], totals: unpriced }] })
+    await ui.reply(1, { range, sources: [{ ...local, buckets: [{ ...range, totals: unpriced }], totals: unpriced,
+      models: [{ model: '', totals: unpriced }] }] })
     expect(ui.control('plot').getAttribute('aria-valuemax')).toBe('1')
     expect(ui.control('chart-peak').textContent).toBe('暂无已计价费用')
     expect(ui.control('point-value').textContent).toContain('缺价 2 条')
+    expect(ui.control('billed').textContent).toBe('—')
+    expect(ui.sourceCards()[0].children[1].textContent).toBe('—')
+    expect(ui.control('model-rows').children[0].children[3].textContent).toBe('—')
     ui.click('chart-line')
     expect(ui.control('chart-peak').textContent).toBe('暂无已计价费用')
     expect(ui.control('point-guide').style.left).toBe('50%')
     expect(ui.control('trend-line').getAttribute('d')).toMatch(/^M500/u)
     ui.click('refresh')
-    const mixed = { ...unpriced, calls: 3 }
-    await ui.reply(2, { range, sources: [{ ...local, buckets: [{ ...range, totals: mixed }], totals: mixed }] })
+    const mixed = { ...unpriced, priced: 1 }
+    await ui.reply(2, { range, sources: [{ ...local, buckets: [{ ...range, totals: mixed }], totals: mixed,
+      models: [{ model: '', totals: mixed }] }] })
     expect(ui.control('point-value').textContent).toContain('$0.000 已计价 · 缺价 2 条')
     expect(ui.control('chart-peak').textContent).toBe('峰值 $0.000')
+    expect(ui.control('billed').textContent).toBe('$0.000')
+    expect(ui.sourceCards()[0].children[1].textContent).toBe('$0.000')
+    expect(ui.control('model-rows').children[0].children[3].textContent).toBe('$0.000+')
     expect(ui.requests).toHaveLength(3)
   })
 
@@ -269,7 +277,6 @@ describe('dashboard page', () => {
     expect(ui.requests[0].init).toMatchObject({ headers: { 'X-Magpie-Usage-Query': queryToken }, credentials: 'omit', redirect: 'error' })
     await ui.reply(0, { range, sources: [windows, local] })
     expect(ui.requests).toHaveLength(1)
-    expect(ui.control('register-banner').hidden).toBe(true)
     expect(ui.control('results').hidden).toBe(false)
     expect(ui.control('kpi-tokens').textContent).toBe('46')
     expect(ui.control('token-note').textContent).toBe('输入 22 · 输出 24')
@@ -301,7 +308,7 @@ describe('dashboard page', () => {
   test('shows all registered sources with consumption values and exposes exact compact indicators to the keyboard', async () => {
     const ui = dashboardHarness()
     const active = { ...local, totals: { ...totals, input: 1200, output: 34 } }
-    const archived = { ...local, id: '3f0ba490-10ed-4286-8e7a-4b8133ac7544', name: '离线来源', transport: 'native', freshness: 'offline' }
+    const archived = { ...local, id: '3f0ba490-10ed-4286-8e7a-4b8133ac7544', name: '离线来源', transport: 'push', freshness: 'offline' }
     const paused = { ...windows, id: '82a264b4-a051-4dde-9fdf-1ffe9f022ebc', name: '另一设备', freshness: 'paused' }
     await ui.reply(0, { range, sources: [archived, waiting, active, paused] })
     const cards = ui.sourceCards()
@@ -314,6 +321,12 @@ describe('dashboard page', () => {
     expect(indicator.attributes.get('role')).toBe('group')
     expect(indicator.attributes.get('aria-label')).toBe('Token 1,280')
     expect(indicator.attributes.get('data-exact')).toBe('Token 1,280')
+    indicator.getBoundingClientRect = () => ({ left: 8, top: 870, bottom: 894, width: 60, height: 24 })
+    const focus = new Event('focusin')
+    Object.defineProperty(focus, 'target', { value: { closest: () => indicator } })
+    ui.document.dispatchEvent(focus)
+    expect(ui.control('exact-tooltip')).toMatchObject({ hidden: false, textContent: 'Token 1,280',
+      style: { maxHeight: '', top: '842px' } })
     cards[0].dispatchEvent(new Event('click'))
     expect(ui.control('source').value).toBe('local')
     expect(ui.control('kpi-tokens').attributes.get('data-exact')).toBe('Token 1,234')
@@ -329,14 +342,18 @@ describe('dashboard page', () => {
     expect(ui.params(0)).toEqual({ period: '30d', via: 'conversation', bucket: 'day' })
     await ui.reply(0, { range, sources: [local, waiting] })
     ui.sourceCards()[0].dispatchEvent(new Event('click'))
-    expect(ui.control('register-banner').hidden).toBe(true)
     expect(ui.control('source').value).toBe('local')
     expect(ui.control('kpi-tokens').textContent).toBe('23')
     expect(ui.control('summary-rows').children).toHaveLength(2)
     ui.click('metric-calls')
     ui.click('chart-line')
     ui.control('model-rows').children[0].children[0].dispatchEvent(new Event('click'))
-    const back = new URL(ui.control('settings').href, 'https://fixture.example/dashboard/').searchParams.get('back')!
+    const settings = new URL(ui.control('settings').href, 'https://fixture.example/dashboard/')
+    const register = new URL(ui.control('register').href, settings)
+    expect(settings).toMatchObject({ pathname: '/configuration/', hash: '#view=sources' })
+    expect(register).toMatchObject({ pathname: settings.pathname, hash: '#view=sources&add=' })
+    const back = settings.searchParams.get('back')!
+    expect(register.searchParams.get('back')).toBe(back)
     expect(Object.fromEntries(new URLSearchParams(back))).toEqual({ view: 'details', period: '30d', via: 'conversation',
       sourceId: 'local', model: '', metric: 'calls', chart: 'line' })
     expect(back).not.toContain('secret')
@@ -351,7 +368,6 @@ describe('dashboard page', () => {
     expect(restored.control('summary-rows').children).toHaveLength(2)
     expect(restored.control('metric-calls').attributes.get('aria-pressed')).toBe('true')
     expect(restored.control('chart-line').attributes.get('aria-pressed')).toBe('true')
-    expect(restored.control('register-banner').hidden).toBe(true)
     restored.click('view-details')
     expect(restored.params(2)).toEqual(restored.params(1))
   })
@@ -361,14 +377,12 @@ describe('dashboard page', () => {
     expect(ui.control('loading').hidden).toBe(false)
     expect(ui.control('results').hidden).toBe(true)
     await ui.reply(0, { range, sources: [{ ...local, hasPublishedData: false, totals: empty, buckets: [], models: [] }] })
-    expect(ui.control('register-banner').hidden).toBe(false)
-    expect(ui.control('register').href.endsWith('#add')).toBe(true)
-    expect(ui.control('usage-empty-title').textContent).toBe('用量准备中')
+    expect(ui.control('usage-empty-title').textContent).toBe('尚无用量')
+    expect(ui.control('usage-empty-hint').textContent).toBe('在「来源分布」添加设备。')
     expect(ui.control('kpi-tokens').textContent).toBe('—')
     expect(ui.control('billed').textContent).toBe('—')
     ui.click('refresh')
     await ui.reply(1, { range, sources: [{ ...local, totals: empty, models: [], buckets: [{ ...range, totals: empty }] }, waiting] })
-    expect(ui.control('register-banner').hidden).toBe(true)
     expect(ui.control('usage-empty-title').textContent).toBe('此时段暂无用量')
     expect(ui.control('kpi-tokens').textContent).toBe('0')
     expect(ui.control('billed').textContent).toBe('$0.000')
@@ -384,11 +398,11 @@ describe('dashboard page', () => {
 
   test('matches the model estimate and its unpriced count to filtered details', async () => {
     const ui = dashboardHarness('?via=conversation')
-    const priced = { ...empty, calls: 1, input: 80, output: 10, cost: 0.25 }
+    const priced = { ...empty, calls: 1, input: 80, output: 10, cost: 0.25, priced: 1 }
     const nonpriced = { ...empty, calls: 2, input: 40, cacheRead: 11, unpriced: 1 }
-    const other = { ...empty, calls: 2, input: 5, cost: 0.5, unpriced: 1 }
+    const other = { ...empty, calls: 2, input: 5, cost: 0.5, priced: 1, unpriced: 1 }
     await ui.reply(0, { range, sources: [
-      { ...local, totals: { ...priced, calls: 3, input: 85, cost: 0.75, unpriced: 1 }, models: [{ model: 'target', totals: priced }, { model: 'other', totals: other }] },
+      { ...local, totals: { ...priced, calls: 3, input: 85, cost: 0.75, priced: 2, unpriced: 1 }, models: [{ model: 'target', totals: priced }, { model: 'other', totals: other }] },
       { ...windows, totals: nonpriced, models: [{ model: 'target', totals: nonpriced }] },
     ] })
     expect(ui.control('billed').textContent).toBe('$0.750')
@@ -432,7 +446,7 @@ describe('dashboard page', () => {
   test('limits the Token-ranked model card to six until expanded and keeps every model available for drilldown', async () => {
     const ui = dashboardHarness('?sourceId=local&metric=calls')
     const models = [0, 1, 100, 200, 300, 400, 500, 600].map(input => ({
-      model: `model-${input}`, totals: { ...empty, input, calls: 2, unpriced: input === 0 ? 2 : 1 },
+      model: `model-${input}`, totals: { ...empty, input, calls: 2, priced: input === 0 ? 0 : 1, unpriced: input === 0 ? 2 : 1 },
     }))
     await ui.reply(0, { range, sources: [{ ...local, models }, { ...windows, models: [{ ...models[0], totals: { ...empty, input: 1000 } }] }] })
     const list = ui.control('model-rows')

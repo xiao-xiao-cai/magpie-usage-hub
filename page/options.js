@@ -1,8 +1,10 @@
 const usageHubOptions = (() => {
   const fieldLabels = {
     schema: '配置版本', role: '设备角色', enabled: '启停', center: '中心设置', source: '来源配置', configRevision: '保存修订',
+    servicePort: '页面服务端口',
   }
   const uuidV4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+  const enrollmentName = /^[0-9a-f]{64}\.json$/u
 
   class FieldError extends Error {
     constructor(field, message) {
@@ -23,9 +25,11 @@ const usageHubOptions = (() => {
     return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
   }
 
-  function roleOf(saved) {
-    return saved?.schema === 2 && saved.enabled === true && ['center', 'source'].includes(saved.role) ? saved.role : null
-  }
+  function isRecord(value) { return value !== null && typeof value === 'object' && !Array.isArray(value) }
+
+  function hasCurrentRole(saved) { return saved?.schema === 2 && ['center', 'source'].includes(saved.role) }
+
+  function roleOf(saved) { return hasCurrentRole(saved) && saved.enabled === true ? saved.role : null }
 
   function centerEnabled(saved) { return roleOf(saved) === 'center' }
 
@@ -67,16 +71,13 @@ const usageHubOptions = (() => {
     return filters.size ? `?${filters}` : ''
   }
 
-  function pageServiceLink(service, current, saved) {
+  function pageServiceLink(service, current) {
+    if (typeof service !== 'string' || !service) return ''
     try {
-      const url = new URL(service)
+      const url = new URL(service, current)
       if (url.origin !== new URL(current).origin || url.username || url.password || !url.pathname.endsWith('/_magpie/service/')) return ''
-      const target = new URLSearchParams()
-      const selectedRevision = revision(saved?.configRevision)
-      if (selectedRevision) target.set('revision', selectedRevision)
-      if (centerEnabled(saved)) target.set('view', 'dashboard')
       url.search = ''
-      url.hash = target.toString()
+      url.hash = ''
       return url.href
     } catch {
       return ''
@@ -95,7 +96,7 @@ const usageHubOptions = (() => {
   }
 
   function settingsView(saved) {
-    const center = saved.center ?? {}
+    const center = hasCurrentRole(saved) && isRecord(saved.center) ? saved.center : {}
     return {
       centerGatewayUrl: gatewayUrl(center.centerGatewayUrl),
       ingestHost: typeof center.ingestHost === 'string' ? center.ingestHost : '',
@@ -107,11 +108,13 @@ const usageHubOptions = (() => {
     }
   }
 
-  function sourcePatch(enrollmentFile) {
-    if (typeof enrollmentFile !== 'string' || !/^[0-9a-f]{64}\.json$/u.test(enrollmentFile)) {
+  function sourcePatch(enrollmentFile, requestTimeoutSec) {
+    if (typeof enrollmentFile !== 'string' || !enrollmentName.test(enrollmentFile)) {
       throw new Error('enrollment_storage_unavailable')
     }
-    return { schema: 2, role: 'source', enabled: true, source: { enrollmentFile } }
+    const source = { enrollmentFile }
+    if (isTimeout(requestTimeoutSec)) source.requestTimeoutSec = requestTimeoutSec
+    return { schema: 2, role: 'source', enabled: true, source }
   }
 
   function serviceStatus(service) {
@@ -142,7 +145,7 @@ const usageHubOptions = (() => {
 
   function sourceCidrs(value, field = 'sourceAllowedCidrs') {
     const entries = value.trim() ? value.trim().split(/\s*,\s*|\s+/u) : []
-    const invalid = () => new FieldError(field, field === 'ingestHost' ? '请输入中心私网 IP。' : '请输入私网 CIDR 范围，例如 10.0.0.5/32 或 fd00::5/128。')
+    const invalid = () => new FieldError(field, field === 'ingestHost' ? '请输入中心私网 IP。' : '请输入私网 CIDR 范围，例如 192.168.1.101/32。')
     if (value.length > 2048) throw invalid()
     for (const entry of entries) {
       const [ip, prefix, extra] = entry.split('/')
@@ -163,46 +166,116 @@ const usageHubOptions = (() => {
     try { return Boolean(new Intl.DateTimeFormat('en', { timeZone: value })) } catch { return false }
   }
 
+  function isPort(value) { return Number.isInteger(value) && value >= 1 && value <= 65535 }
+
+  function isTimeout(value) { return Number.isInteger(value) && value >= 1 && value <= 120 }
+
+  function readIngestHost(value) {
+    const host = value.trim()
+    if (host) sourceCidrs(`${host}/${host.includes(':') ? 128 : 32}`, 'ingestHost')
+    return host
+  }
+
+  function listenerSettings(ingestHost, ingestPort) {
+    const host = readIngestHost(ingestHost)
+    if (!isPort(ingestPort)) {
+      throw new FieldError('ingestPort', '请输入 1 至 65535 的整数。')
+    }
+    return { ingestHost: host, ingestPort }
+  }
+
+  function readReportUrl(ingestHost, value) {
+    const address = value.trim()
+    if (!address) return null
+    try {
+      const url = new URL(address)
+      const ip = url.hostname.replace(/^\[|\]$/g, '')
+      if (!ingestHost || !/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(address)) throw new Error()
+      sourceCidrs(`${ip}/${ip.includes(':') ? 128 : 32}`, 'reportUrl')
+      return url
+    } catch { throw new FieldError('reportUrl', '请填写来源可访问的私网 HTTP(S) 根地址。') }
+  }
+
+  function reportAddress({ ingestHost, ingestPort, reportUrl }) {
+    const listener = listenerSettings(ingestHost, ingestPort)
+    const host = listener.ingestHost
+    if (!host) return ''
+    const url = readReportUrl(host, reportUrl) ?? new URL(`http://${host.includes(':') ? `[${host}]` : host}:${ingestPort}`)
+    const port = url.port || (url.protocol === 'https:' ? '443' : '80')
+    return `${url.protocol}//${url.hostname}:${port}`
+  }
+
   function settingsPatch(draft) {
-    const { requestTimeoutSec, ingestPort } = draft
-    if (!Number.isInteger(requestTimeoutSec) || requestTimeoutSec < 1 || requestTimeoutSec > 120) {
+    const { requestTimeoutSec } = draft
+    if (!isTimeout(requestTimeoutSec)) {
       throw new FieldError('requestTimeoutSec', '请输入 1 至 120 的整数。')
     }
     const address = draft.centerGatewayUrl.trim()
     const centerGatewayUrl = gatewayUrl(address)
     const timeZone = draft.timeZone.trim()
-    const ingestHost = draft.ingestHost.trim()
+    const { ingestHost, ingestPort } = listenerSettings(draft.ingestHost, draft.ingestPort)
     const sourceAllowedCidrs = sourceCidrs(draft.sourceAllowedCidrs)
     if (address && !centerGatewayUrl) throw new FieldError('centerGatewayUrl', '请输入有效的 HTTP(S) 回环网关根地址。')
     if (!isTimeZone(timeZone)) throw new FieldError('timeZone', '请输入有效的 IANA 时区，例如 Asia/Shanghai。')
-    if (ingestHost && !isListenAddress(ingestHost)) throw new FieldError('ingestHost', '请输入中心私网 IP。')
-    if (ingestHost) sourceCidrs(`${ingestHost}/${ingestHost.includes(':') ? 128 : 32}`, 'ingestHost')
     if (ingestHost && !sourceAllowedCidrs) throw new FieldError('sourceAllowedCidrs', '启用监听时请填写允许上报的来源网段。')
-    if (!Number.isInteger(ingestPort) || ingestPort < 1 || ingestPort > 65535) {
-      throw new FieldError('ingestPort', '请输入 1 至 65535 的整数。')
-    }
-    const addressForSources = draft.reportUrl.trim()
-    let reportUrl = ''
-    if (addressForSources) {
-      try {
-        const url = new URL(addressForSources)
-        const ip = url.hostname.replace(/^\[|\]$/g, '')
-        if (!ingestHost || !/^https?:\/\/[^/?#@\\\s]+\/?$/i.test(addressForSources) || !isListenAddress(ip)) throw new Error()
-        sourceCidrs(`${ip}/${ip.includes(':') ? 128 : 32}`, 'reportUrl')
-        reportUrl = url.href
-      } catch { throw new FieldError('reportUrl', '请填写来源可访问的私网 HTTP(S) 根地址。') }
-    }
+    const reportUrl = readReportUrl(ingestHost, draft.reportUrl)?.href
     return { schema: 2, role: 'center', enabled: true, center: { sourceAllowedCidrs, ingestHost, ingestPort,
       requestTimeoutSec, ...(centerGatewayUrl ? { centerGatewayUrl } : {}), ...(reportUrl ? { reportUrl } : {}), timeZone } }
+  }
+
+  function currentCenter(value) {
+    const center = {}
+    if (gatewayUrl(value.centerGatewayUrl)) center.centerGatewayUrl = value.centerGatewayUrl
+    if (isTimeout(value.requestTimeoutSec)) center.requestTimeoutSec = value.requestTimeoutSec
+    if (typeof value.timeZone === 'string' && isTimeZone(value.timeZone)) center.timeZone = value.timeZone
+    if (isPort(value.ingestPort)) center.ingestPort = value.ingestPort
+    if (typeof value.ingestHost === 'string' && value.ingestHost.trim() === value.ingestHost) {
+      try { center.ingestHost = readIngestHost(value.ingestHost) } catch {}
+    }
+    if (typeof value.sourceAllowedCidrs === 'string') {
+      try {
+        sourceCidrs(value.sourceAllowedCidrs)
+        center.sourceAllowedCidrs = value.sourceAllowedCidrs
+      } catch {}
+    }
+    if (typeof value.reportUrl === 'string' && value.reportUrl.trim() === value.reportUrl) {
+      try {
+        readReportUrl(center.ingestHost, value.reportUrl)
+        center.reportUrl = value.reportUrl
+      } catch {}
+    }
+    return center
+  }
+
+  function currentOptions(value) {
+    const saved = {}
+    const rawPort = value.servicePort
+    const servicePort = typeof rawPort === 'string' && /^[+-]?\d+$/u.test(rawPort.trim()) ? Number(rawPort) : rawPort
+    if (isPort(servicePort)) saved.servicePort = rawPort
+    if (!hasCurrentRole(value)) return saved
+    saved.schema = 2
+    saved.role = value.role
+    if (typeof value.enabled === 'boolean') saved.enabled = value.enabled
+    const configRevision = revision(value.configRevision)
+    if (configRevision) saved.configRevision = configRevision
+    if (isRecord(value.center)) saved.center = currentCenter(value.center)
+    if (isRecord(value.source)) {
+      const source = {}
+      if (isTimeout(value.source.requestTimeoutSec)) source.requestTimeoutSec = value.source.requestTimeoutSec
+      const file = value.source.enrollmentFile
+      if (typeof file === 'string' && enrollmentName.test(file)) source.enrollmentFile = file
+      saved.source = source
+    }
+    return saved
   }
 
   function fieldDifferences(expected, actual) {
     return Object.keys(fieldLabels).filter(field => {
       const left = expected[field]
       const right = actual[field]
-      if (field !== 'center' && field !== 'source') return !Object.is(left, right)
-      const keys = new Set([...Object.keys(left ?? {}), ...Object.keys(right ?? {})])
-      return [...keys].some(key => !Object.is(left?.[key], right?.[key]))
+      if ((field !== 'center' && field !== 'source') || !left || !right) return !Object.is(left, right)
+      const keys = new Set([...Object.keys(left), ...Object.keys(right)])
+      return [...keys].some(key => !Object.is(left[key], right[key]))
     }).map(field => fieldLabels[field])
   }
 
@@ -221,8 +294,8 @@ const usageHubOptions = (() => {
     async function read() {
       const value = await bridge.get()
       if (value === undefined || value === null) return {}
-      if (typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid_options')
-      return value
+      if (!isRecord(value)) throw new Error('invalid_options')
+      return currentOptions(value)
     }
 
     function acceptRead(latest) {
@@ -264,8 +337,7 @@ const usageHubOptions = (() => {
             conflict = { latest, differences }
             return 'conflict'
           }
-          const previous = latest.schema === 2 ? latest : latest.servicePort === undefined ? {} : { servicePort: latest.servicePort }
-          const expected = { ...previous, ...patch, configRevision: createId() }
+          const expected = currentOptions({ ...latest, ...patch, configRevision: createId() })
           pending = expected
           result = 'readback_failed'
           try {
@@ -299,6 +371,6 @@ const usageHubOptions = (() => {
   }
 
   return { FieldError, revision, createId, centerEnabled, dashboardSearch, dashboardTimestamp, pageServiceLink,
-    sourceFragment, settingsView, settingsPatch, sourcePatch, roleOf, serviceStatus, createSession }
+    sourceFragment, settingsView, settingsPatch, listenerSettings, reportAddress, sourcePatch, roleOf, serviceStatus, createSession }
 })()
 if (typeof window !== 'undefined') window.usageHubOptions = usageHubOptions

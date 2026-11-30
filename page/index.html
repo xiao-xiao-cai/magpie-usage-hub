@@ -40,12 +40,6 @@
       </div>
       <p id="role-feedback" class="feedback" role="status" hidden></p>
     </form>
-    <dl class="role-guide">
-      <dt>中心</dt>
-      <dd>管理接入设备，按设备、时段和模型查看用量与费用。</dd>
-      <dt>来源</dt>
-      <dd>粘贴接入码连接中心，自动上报本机历史和新增用量。</dd>
-    </dl>
   </section>
   <section id="source-panel" class="config-group" hidden aria-labelledby="source-title">
     <header class="config-group-head">
@@ -87,7 +81,7 @@
     <h2 id="switch-title">切换为来源</h2>
     <p id="switch-description">切换后，此设备停止接收上报。<span id="switch-ledger-present" hidden>中心账本将保留 7 天，期间切回中心可恢复。到期将删除账本及同步进度。</span><span id="switch-ledger-unknown" hidden>暂时无法核对中心账本。若已有账本，切换后将保留 7 天，随后清理。</span></p>
     <form method="dialog" class="config-actions">
-      <button class="quiet" type="button" value="cancel" autofocus>取消</button><button class="primary" type="button" value="confirm">确认切换</button>
+      <button class="quiet" type="button" value="cancel" autofocus>取消</button><button class="danger-fill" type="button" value="confirm">切换为来源</button>
     </form>
   </dialog>
 </main></body>

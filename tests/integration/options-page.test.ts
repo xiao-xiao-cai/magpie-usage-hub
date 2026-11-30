@@ -16,9 +16,11 @@ type PageOptions = {
   createId(): string
   dashboardSearch(raw: unknown): string
   sourceFragment(raw: unknown): string
-  pageServiceLink(service: unknown, current: string, saved?: Options): string
+  pageServiceLink(service: unknown, current: string): string
   settingsView(saved: Options): Options
   settingsPatch(draft: Options): Options
+  sourcePatch(enrollmentFile: string, requestTimeoutSec?: number): Options
+  reportAddress(draft: Options): string
   createSession(
     bridge: { get(): Promise<unknown>; set(value: Options): Promise<void> },
     publish: (state: ViewState) => void,
@@ -29,9 +31,19 @@ type PageOptions = {
   }
 }
 
+test('previews the default or advanced report address without changing Options', () => {
+  const draft = { ingestHost: '192.168.1.100', ingestPort: 3494, reportUrl: '' }
+  expect(page.reportAddress(draft)).toBe('http://192.168.1.100:3494')
+  expect(page.reportAddress({ ...draft, ingestHost: 'fd00::1', ingestPort: 80 })).toBe('http://[fd00::1]:80')
+  expect(page.reportAddress({ ...draft, reportUrl: 'https://192.168.1.100' })).toBe('https://192.168.1.100:443')
+  expect(page.reportAddress({ ...draft, ingestHost: '' })).toBe('')
+  expect(() => page.reportAddress({ ...draft, reportUrl: 'https://192.168.1.100/path' })).toThrow()
+})
+
 const source = readFileSync(new URL('../../page/options.js', import.meta.url), 'utf8')
 const page = runInNewContext(`${source}\nusageHubOptions`, { crypto, URL, URLSearchParams, Intl }) as PageOptions
 const revisionOne = '11111111-1111-4111-8111-111111111111'
+const enrollmentFile = `${'a'.repeat(64)}.json`
 const settings = { ingestHost: '', ingestPort: 3494, centerGatewayUrl: 'http://127.0.0.1:3425/',
   sourceAllowedCidrs: '', timeZone: 'Asia/Shanghai', requestTimeoutSec: 30,
 }
@@ -81,7 +93,7 @@ async function settingsPage() {
         async set(next: Options) { writes.push(next); writeTimes.push(clock); await beforeWrite?.(); stored = next as typeof original; await afterWrite?.() },
       } },
     },
-    Event, URL, performance: { now: () => clock },
+    Event, URL, URLSearchParams, performance: { now: () => clock },
     setTimeout(callback: () => void, delay: number) {
       const id = ++nextTimer
       if (delay === 1500) timers.set(id, callback)
@@ -163,20 +175,16 @@ describe('plugin Options page', () => {
     expect(() => page.settingsPatch({ ...draft, timeZone: 'Fixture/Unknown' })).toThrow(/时区/)
   })
 
-  test('opens the service root before navigating to the requested dashboard', () => {
+  test('uses the host service root on the same origin', () => {
     const base = 'https://usage.example.com/plugins/synthetic-token/'
     const service = `${base}_magpie/service/`
     const pageUrl = `${base}index.html`
-    expect(page.pageServiceLink(service, pageUrl, original)).toBe(`${service}#revision=${revisionOne}&view=dashboard`)
-    expect(page.pageServiceLink(service, pageUrl, { enabled: true })).toBe(service)
-    expect(page.pageServiceLink(service, pageUrl, { ...original, enabled: false })).toBe(`${service}#revision=${revisionOne}`)
-    const legacySender = { ...original, collectionMode: 'push', role: 'sender', reportKeyFile: '/fixture/key.txt' }
-    expect(page.pageServiceLink(service, pageUrl, legacySender)).toBe(`${service}#revision=${revisionOne}`)
-    expect(page.settingsView(legacySender)).toEqual(page.settingsView({ ...original, enabled: false }))
-    expect(page.pageServiceLink('', pageUrl, original)).toBe('')
-    expect(page.pageServiceLink(service, 'https://elsewhere.example/', original)).toBe('')
-    expect(page.pageServiceLink(`${service}?unknown=value#untrusted`, pageUrl, original)).toBe(`${service}#revision=${revisionOne}&view=dashboard`)
-    expect(page.pageServiceLink('https://user@usage.example.com/plugins/fixture/_magpie/service/', pageUrl, original)).toBe('')
+    expect(page.pageServiceLink(service, pageUrl)).toBe(service)
+    expect(page.pageServiceLink('_magpie/service/', pageUrl)).toBe(service)
+    expect(page.pageServiceLink('', pageUrl)).toBe('')
+    expect(page.pageServiceLink(service, 'https://elsewhere.example/')).toBe('')
+    expect(page.pageServiceLink(`${service}?unknown=value#untrusted`, pageUrl)).toBe(service)
+    expect(page.pageServiceLink('https://user@usage.example.com/plugins/fixture/_magpie/service/', pageUrl)).toBe('')
   })
 
   test('preserves every supported dashboard selection and accepts only a valid ordered custom range', () => {
@@ -209,11 +217,31 @@ describe('plugin Options page', () => {
     expect(ui.last).toMatchObject({ result: 'confirmed', saved: { role: 'source', center: settings, source: {} } })
     await ui.refresh()
     expect(ui.last.saved?.role).toBe('source')
-    await ui.submit({ source: { enrollmentFile: 'fixture.json' } })
-    expect(ui.last).toMatchObject({ result: 'confirmed', saved: { role: 'source', center: settings, source: { enrollmentFile: 'fixture.json' } } })
+    await ui.submit(page.sourcePatch(enrollmentFile, 60))
+    const source = { enrollmentFile, requestTimeoutSec: 60 }
+    expect(ui.last).toMatchObject({ result: 'confirmed', saved: { role: 'source', center: settings, source } })
     await ui.submit({ role: 'center' })
-    expect(ui.last).toMatchObject({ result: 'confirmed', saved: { role: 'center', center: settings, source: { enrollmentFile: 'fixture.json' } } })
+    expect(ui.last).toMatchObject({ result: 'confirmed', saved: { role: 'center', center: settings, source } })
     expect(ui.last.saved?.configRevision).not.toBe(revisionOne)
+  })
+
+  test('hydrates only the current schema and writes recognized valid fields', async () => {
+    const unsupported = { ...original, schema: 99, center: { ...settings, requestTimeoutSec: 96 }, servicePort: ' 4393 ' }
+    for (const input of [unsupported, { ...unsupported, schema: 2, role: 'unrecognized' }]) {
+      expect(page.settingsView(input)).toEqual(page.settingsView({}))
+      const ui = harness(input)
+      await ui.refresh()
+      expect(ui.last.saved).toEqual({ servicePort: input.servicePort })
+      await ui.submit({ schema: 2, enabled: true, role: 'source', source: {} })
+      expect(ui.writes[0]).toEqual({ schema: 2, enabled: true, role: 'source', source: {}, servicePort: input.servicePort,
+        configRevision: expect.any(String) })
+    }
+    const ui = harness({ ...original, servicePort: '70000', unrelated: true,
+      center: { ...settings, reportUrl: 'http://example.org', unknown: true }, source: { enrollmentFile: '../outside.json', requestTimeoutSec: 5 } })
+    await ui.refresh()
+    expect(ui.last.saved).toEqual({ ...original, source: { requestTimeoutSec: 5 } })
+    await ui.submit({ center: settings, unrelated: true })
+    expect(ui.writes[0]).toEqual({ ...original, source: { requestTimeoutSec: 5 }, configRevision: expect.any(String) })
   })
 
   test('retains a center address draft when another window changes the timeout', async () => {
@@ -221,7 +249,10 @@ describe('plugin Options page', () => {
     const { control } = ui
     for (const [id, tab] of [['return-dashboard', 'dashboard'], ['sources-link', 'sources'], ['diagnostic-link', 'status']]) {
       const url = new URL(control(id).href)
-      expect(url.searchParams.get('to')).toBe(tab)
+      expect(url.pathname).toBe(`/plugins/fixture/_magpie/service/${tab === 'dashboard' ? '' : 'configuration/'}`)
+      const fragment = new URLSearchParams(url.hash.slice(1))
+      expect(fragment.get('view')).toBe(tab === 'dashboard' ? null : tab)
+      if (tab === 'status') expect(fragment.get('revision')).toBe(revisionOne)
       expect(url.searchParams.get('back')).toBe('?view=details&period=30d&chart=line&sourceId=local&model=')
     }
     ui.update({ center: { ...settings, requestTimeoutSec: 60 }, configRevision: page.createId() })
@@ -241,6 +272,18 @@ describe('plugin Options page', () => {
     expect(ui.stored.center.centerGatewayUrl).toBeUndefined()
   })
 
+  test('detects a simultaneous host service port change before saving', async () => {
+    const ui = harness({ ...original, servicePort: 4393 })
+    await ui.refresh()
+    ui.update({ servicePort: 4493 })
+    await ui.submit({ center: { ...settings, requestTimeoutSec: 60 } })
+    expect(ui.last).toMatchObject({ result: 'conflict', differences: ['页面服务端口'] })
+    expect(ui.writes).toHaveLength(0)
+    ui.adoptLatest()
+    await ui.submit({ center: { ...settings, requestTimeoutSec: 60 } })
+    expect(ui.last).toMatchObject({ result: 'confirmed', saved: { servicePort: 4493, center: { requestTimeoutSec: 60 } } })
+  })
+
   test('commits validated edits in order and keeps later typing out of a queued write', async () => {
     const ui = await settingsPage()
     const { control } = ui
@@ -256,7 +299,7 @@ describe('plugin Options page', () => {
     await Bun.sleep(0)
     ui.edit('timeZone', 'UTC')
     ui.edit('timeZone', 'Asia/Tokyo', false)
-    expect(control('revision-value').textContent).toBe(revisionOne)
+    expect(control('diagnostic-link').href).toContain(`revision=${revisionOne}`)
     expect(control('settings-saved').textContent).toBe('')
     expect(ui.writes).toHaveLength(1)
     gate.resolve()
@@ -274,7 +317,7 @@ describe('plugin Options page', () => {
     expect(ui.writes).toHaveLength(3)
     expect(ui.writeTimes).toEqual([0, 1000, 2000])
     expect(ui.stored.center.timeZone).toBe('Asia/Tokyo')
-    expect(control('revision-value').textContent).toBe(ui.stored.configRevision as string)
+    expect(control('diagnostic-link').href).toContain(`revision=${ui.stored.configRevision}`)
     expect(control('settings-message').textContent).toBe('')
     expect(control('settings-saved').textContent).toBe('已保存')
     expect(ui.navigations).toEqual([control('diagnostic-link').href])
@@ -296,13 +339,13 @@ describe('plugin Options page', () => {
     control('retry-save').dispatchEvent(new Event('click'))
     await Bun.sleep(0)
     expect(control('reload-options').hidden).toBe(false)
-    expect(control('revision-value').textContent).toBe(revisionOne)
+    expect(control('diagnostic-link').href).toContain(`revision=${revisionOne}`)
     expect(control('settings-saved').textContent).toBe('')
     ui.onRead()
     control('reload-options').dispatchEvent(new Event('click'))
     await Bun.sleep(0)
     expect(ui.writes).toHaveLength(2)
-    expect(control('revision-value').textContent).toBe(ui.stored.configRevision as string)
+    expect(control('diagnostic-link').href).toContain(`revision=${ui.stored.configRevision}`)
     expect(control('settings-saved').textContent).toBe('已保存')
   })
 

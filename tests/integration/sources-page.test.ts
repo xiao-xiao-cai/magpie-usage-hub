@@ -45,9 +45,18 @@ function harness(sources: object[] = [source], hash = '', mode = 'sources') {
   const controls = new Map<string, Control>()
   const requests: { path: string; init: RequestInit }[] = []
   const replies: (() => Promise<Response>)[] = []
-  const location = new URL(`https://magpie.example/plugin/_magpie/service/${mode}/${hash}`)
+  const location = new URL('https://magpie.example/plugin/_magpie/service/configuration/')
+  const back = '?period=30d&via=conversation'
+  location.searchParams.set('back', back)
+  let sourceHash = hash
+  function setSourceHash(fragment: string) {
+    sourceHash = fragment
+    const params = new URLSearchParams({ view: mode })
+    for (const [key, value] of new URLSearchParams(fragment.slice(1))) params.set(key, value)
+    location.hash = params.toString()
+  }
+  setSourceHash(hash)
   const navigations: string[] = []
-  const browserLocation = Object.assign(location, { assign(relative: string) { navigations.push(new URL(relative, location).href) } })
   function control(id: string) {
     if (!controls.has(id)) controls.set(id, new Control())
     return controls.get(id)!
@@ -67,9 +76,10 @@ function harness(sources: object[] = [source], hash = '', mode = 'sources') {
   const navigation = {
     register(_view: string, panel: { enter: (route: { revision: string }) => void; leave?: () => void }) { enter = panel.enter; leave = panel.leave },
     isActive: () => true,
-    sourceHash: () => location.hash,
-    setSourceHash(fragment: string) { location.hash = fragment },
+    sourceHash: () => sourceHash,
+    setSourceHash,
     url: (path: string) => `../${path}`,
+    reopenSources() { navigations.push(location.href) },
     async reconnect() {},
     waitForService() {},
   }
@@ -79,8 +89,8 @@ function harness(sources: object[] = [source], hash = '', mode = 'sources') {
     execCommand: (command: string) => command === 'copy',
     createElement: () => new Control(), hidden: false,
   })
-  const window = Object.assign(new EventTarget(), { usageHubHost: { visible: true, backSearch: () => '?period=30d&via=conversation' },
-    usageHubConfig: navigation, location: browserLocation,
+  const window = Object.assign(new EventTarget(), { usageHubHost: { visible: true, backSearch: () => back },
+    usageHubConfig: navigation, location,
   })
   runInNewContext(`${scripts}\n;${mode === 'status' ? statusScript : sourceScript}`, {
     window, document,
@@ -134,14 +144,14 @@ describe('native source management page', () => {
     const ui = harness([])
     await Bun.sleep(0)
     ui.click('add-source')
-    expect(ui.location.hash).toBe('#add')
+    expect(ui.location.hash).toBe('#view=sources&add=')
     fillDevice(ui)
     ui.replyCreate()
     ui.submit()
     const id = String(ui.lastBody().id)
     expect(ui.lastBody()).toEqual({ revision: revisionOne, action: 'create', id, name: source.name })
     await Bun.sleep(0)
-    expect(ui.location.hash).toBe(`#source=${id}`)
+    expect(ui.location.hash).toBe(`#view=sources&source=${id}`)
     expect(ui.control('enrollment-instructions').textContent).toContain('复制接入码')
     expect(facts(ui.control('source-facts'))['上报凭据']).toBe('已配置')
     ui.reply({ code: 'muh1.synthetic' })
@@ -163,17 +173,16 @@ describe('native source management page', () => {
     ui.replies.push(() => response.promise)
     ui.submit()
     const id = String(ui.lastBody().id)
-    const fragment = ui.location.hash
-    expect(fragment).toBe(`#add=${id}`)
+    expect(ui.location.hash).toBe(`#view=sources&add=${id}`)
     ui.reply({ revision: revisionTwo, sources: [source, { ...source, id }] })
     response.reject(new Error('lost receipt'))
     await Bun.sleep(0)
-    expect(ui.location.hash).toBe(`#source=${id}`)
+    expect(ui.location.hash).toBe(`#view=sources&source=${id}`)
     expect(ui.control('source-notice').textContent).toContain('已确认设备登记成功')
 
-    const reopened = harness([source, { ...source, id }], fragment)
+    const reopened = harness([source, { ...source, id }], `#add=${id}`)
     await Bun.sleep(0)
-    expect(reopened.location.hash).toBe(`#source=${id}`)
+    expect(reopened.location.hash).toBe(`#view=sources&source=${id}`)
     expect(reopened.requests.map(request => request.init.method)).toEqual(['GET'])
   })
 
@@ -193,7 +202,7 @@ describe('native source management page', () => {
     ui.submit()
     expect(ui.lastBody().id).toBe(id)
     await Bun.sleep(0)
-    expect(ui.location.hash).toBe(`#source=${id}`)
+    expect(ui.location.hash).toBe(`#view=sources&source=${id}`)
   })
 
   test('requires an explicit database confirmation and lets the administrator cancel and try again', async () => {
@@ -292,10 +301,9 @@ describe('native source management page', () => {
     expect(ui.control('management-reentry').hidden).toBe(false)
     ui.click('resume-management')
     const target = new URL(ui.navigations[0])
-    expect(target.pathname).toBe('/plugin/_magpie/service/')
-    expect(target.searchParams.get('to')).toBe('sources')
+    expect(target.pathname).toBe('/plugin/_magpie/service/configuration/')
     expect(target.searchParams.get('back')).toBe('?period=30d&via=conversation')
-    expect(target.hash).toBe(`#add=${String(ui.lastBody().id)}`)
+    expect(target.hash).toBe(`#view=sources&add=${String(ui.lastBody().id)}`)
     expect(target.href).not.toContain(adminToken)
   })
 

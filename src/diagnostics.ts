@@ -1,8 +1,10 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
-import { isRecord } from './center/http.ts'
+import { isRecord, readJsonBody } from './center/http.ts'
+import { isPrivateAddress } from './gateway/address.ts'
 import { createSourceEnrollment } from './gateway/enrollment.ts'
-import { reportAddress } from './options.ts'
+import { readPrivateOrigin, reportAddress } from './options.ts'
 import { readPageToken } from './state/management.ts'
 import type { SyncPhase } from './sync/protocol.ts'
 
@@ -23,7 +25,7 @@ type DiagnosticStatus = {
   schema: 'magpie-usage-hub/status-v1'
   loadedRevision: string | null
   appliedRevision: string | null
-  phase: 'starting' | 'disabled' | 'migration_required' | 'waiting_lock' | 'ready' | 'retrying' | 'blocked'
+  phase: 'starting' | 'disabled' | 'waiting_lock' | 'ready' | 'retrying' | 'blocked'
   role: 'center' | 'source' | null
   cleanupAt: string | null
   cleanupState: 'scheduled' | 'deleted' | 'retrying' | 'identity_changed' | null
@@ -45,6 +47,7 @@ type DiagnosticUpdate = Partial<Omit<DiagnosticStatus, 'schema' | 'loadedRevisio
 
 export function createDiagnostics(loadedRevision: string | null, role: DiagnosticStatus['role'] = null) {
   let centerAddress: string | null = null
+  let receiverOrigin: string | undefined
   let status: DiagnosticStatus = {
     schema: 'magpie-usage-hub/status-v1',
     loadedRevision,
@@ -68,6 +71,8 @@ export function createDiagnostics(loadedRevision: string | null, role: Diagnosti
   }
   return {
     getStatus: () => status,
+    setReceiver(origin?: URL) { receiverOrigin = origin?.origin },
+    usesReceiver(origin: URL) { return receiverOrigin === origin.origin },
     useSourceTarget(origin: URL, lastSyncedAt: string | null = null) {
       centerAddress = reportAddress(origin)
       status = { ...status, syncPhase: null, hasMore: false, collectorPhase: 'starting', collectorFailure: null,
@@ -111,11 +116,12 @@ const dashboardAssets = new Map([
   ['/dashboard/dashboard.css', ['dashboard/dashboard.css', 'text/css; charset=utf-8']],
 ])
 const sourceAssets = new Map([
-  ...['/entry.js', '/source-entry.js', '/options.js', '/host.js', '/theme.css', '/shared.css', '/configuration.css']
+  ...['/entry.js', '/source-entry.js', '/options.js', '/host.js', '/theme.css', '/shared.css', '/configuration.css', '/configuration.js']
     .map(path => [path, assets.get(path)!] as const),
 ])
 const displayPath = '/api/usage-display'
 const queryPaths = new Set(['/api/usage', '/api/usage/rows', displayPath])
+const entryParameters = new Set(['back', 'revision', 'role', 'view'])
 const adminHeader = 'X-Magpie-Usage-Admin'
 const enrollmentHeader = 'X-Magpie-Usage-Enrollment'
 const queryHeader = 'X-Magpie-Usage-Query'
@@ -133,6 +139,32 @@ function preflight(headers: Headers, header: string, methods: string) {
   return new Response(null, { status: 204, headers })
 }
 
+async function testListener(request: Request, diagnostics: Diagnostics, headers: Headers) {
+  const body = await readJsonBody(request, 512)
+  if (body instanceof Response) return new Response(body.body, { status: body.status, headers })
+  const value = body.value
+  if (!isRecord(value) || typeof value.ingestHost !== 'string' || !isPrivateAddress(value.ingestHost)
+    || typeof value.ingestPort !== 'number' || !Number.isInteger(value.ingestPort) || value.ingestPort < 1 || value.ingestPort > 65535) {
+    return Response.json({ error: { code: 'invalid_listener' } }, { status: 400, headers })
+  }
+  const { ingestHost: host, ingestPort: port } = value
+  const address = host.includes(':') ? `[${host}]` : host
+  const origin = readPrivateOrigin(`http://${address}:${port}`)!
+  if (diagnostics.usesReceiver(origin)) return Response.json({ status: 'active' }, { headers })
+
+  const listener = createServer(socket => socket.destroy())
+  const status = await new Promise<string>(resolve => {
+    listener.once('error', (error: NodeJS.ErrnoException) => {
+      if (error.code === 'EADDRINUSE') resolve('occupied')
+      else if (error.code === 'EADDRNOTAVAIL') resolve('address_unavailable')
+      else if (error.code === 'EACCES') resolve('permission_denied')
+      else resolve('unavailable')
+    })
+    listener.listen({ host, port, exclusive: true }, () => listener.close(error => resolve(error ? 'unavailable' : 'available')))
+  })
+  return Response.json({ status }, { headers })
+}
+
 async function readChineseUnits(hostDirectory: string | undefined): Promise<boolean | null> {
   if (!hostDirectory) return null
   try {
@@ -145,7 +177,7 @@ async function readChineseUnits(hostDirectory: string | undefined): Promise<bool
   }
 }
 
-async function configurationPage(view: string, prefix: string, token: string): Promise<string> {
+async function configurationPage(token: string): Promise<string> {
   const read = (path: string) => Bun.file(new URL(path, import.meta.url)).text()
   const [template, settings, sources, status] = await Promise.all([
     read('../ui/configuration.html'), read('../page/settings.html'), read('../ui/sources/index.html'), read('../ui/index.html'),
@@ -154,10 +186,10 @@ async function configurationPage(view: string, prefix: string, token: string): P
   const end = settings.indexOf('</main>', start)
   if (start < 0 || end < 0) throw new Error('settings_markup_unavailable')
   const parts: Record<string, string> = {
-    SERVICE: prefix, VIEW: view, USAGE_ADMIN_TOKEN: token,
+    USAGE_ADMIN_TOKEN: token,
     SETTINGS: settings.slice(start, end), SOURCES: sources, STATUS: status,
   }
-  return template.replace(/__(SERVICE|VIEW|USAGE_ADMIN_TOKEN|SETTINGS|SOURCES|STATUS)__/gu, (_, key: string) => parts[key]!)
+  return template.replace(/__(USAGE_ADMIN_TOKEN|SETTINGS|SOURCES|STATUS)__/gu, (_, key: string) => parts[key]!)
 }
 
 export function serveDiagnostics(
@@ -188,6 +220,15 @@ export function serveDiagnostics(
       const path = url.pathname
       const preview = path === '/api/source-enrollment/preview'
       const sourceStatus = path === '/api/source-status'
+      if (path === '/api/center-listener/test' && !url.search) {
+        if (request.method === 'OPTIONS' && origin === 'null') return preflight(headers, `Content-Type, ${adminHeader}`, 'POST')
+        if (request.method !== 'POST') return new Response(null, { status: 405, headers })
+        if (!admits(request, adminHeader, adminToken)) {
+          return Response.json({ error: { code: 'admin_token_invalid' } }, { status: 403, headers })
+        }
+        headers.set('Content-Type', 'application/json; charset=utf-8')
+        return testListener(request, diagnostics, headers)
+      }
       if (enrollment && (path === '/api/source-enrollment' || preview || sourceStatus) && !url.search) {
         const method = sourceStatus ? 'GET' : 'POST'
         if (request.method === 'OPTIONS' && origin === 'null') {
@@ -229,7 +270,20 @@ export function serveDiagnostics(
       }
 
       const source = diagnostics.getStatus().role === 'source'
-      if (path === '/' && url.searchParams.get('view') === 'source') {
+      if (path === '/' && [...url.searchParams.keys()].some(key => !entryParameters.has(key))) {
+        return new Response(null, { status: 404, headers })
+      }
+      const entryView = url.searchParams.get('view')
+      if (path === '/' && entryView === 'center-setup') {
+        headers.delete('Access-Control-Allow-Origin')
+        headers.set('Content-Type', 'text/html; charset=utf-8')
+        headers.set('Content-Security-Policy', `${headers.get('Content-Security-Policy')}; frame-ancestors 'self'`)
+        const template = await Bun.file(new URL('../page/settings.html', import.meta.url)).text()
+        return new Response(template.replace('<body>', '<body data-center-setup-service>')
+          .replace('</head>', `<meta name="usage-admin-token" content="${adminToken}">\n</head>`)
+          .replace('_magpie/bridge.js', 'host.js'), { headers })
+      }
+      if (path === '/' && entryView === 'source') {
         headers.delete('Access-Control-Allow-Origin')
         headers.set('Content-Type', 'text/html; charset=utf-8')
         const template = await Bun.file(new URL('../page/index.html', import.meta.url)).text()
@@ -238,15 +292,14 @@ export function serveDiagnostics(
           .replace('_magpie/bridge.js', 'host.js').replace('src="entry.js"', 'src="source-entry.js"'), { headers })
       }
       if (source && path !== '/' && path !== '/api/status' && !sourceAssets.has(path)) return new Response(null, { status: 404, headers })
-      const view = path === '/sources/' ? 'sources' : path === '/status/' ? 'status' : path === '/' ? url.searchParams.get('to') : null
-      if (view === 'sources' || view === 'settings' || view === 'status') {
+      if (path === '/configuration/') {
         headers.delete('Access-Control-Allow-Origin')
         headers.set('Content-Type', 'text/html; charset=utf-8')
         headers.set('Content-Security-Policy', `${headers.get('Content-Security-Policy')}; frame-ancestors 'self'`)
-        return new Response(await configurationPage(view, path === '/' ? './' : '../', adminToken), { headers })
+        return new Response(await configurationPage(adminToken), { headers })
       }
 
-      if (path === '/') {
+      if (path === '/' && entryView === null) {
         headers.set('Content-Type', 'text/html; charset=utf-8')
         const template = await Bun.file(new URL('../ui/entry.html', import.meta.url)).text()
         return new Response(template.replace('__CENTER_AVAILABLE__', dashboard ? 'yes' : 'no'), { headers })
@@ -289,7 +342,7 @@ export function startDiagnostics(
     console.warn('[magpie-usage-hub]', '{"status":"source_page_session_not_persistent"}')
     return undefined
   }) : Promise.resolve(undefined)
-  const adminToken = hostDirectory && manage ? readPageToken(hostDirectory, 'management').catch(() => {
+  const adminToken = hostDirectory ? readPageToken(hostDirectory, 'management').catch(() => {
     console.warn('[magpie-usage-hub]', '{"status":"management_session_not_persistent"}')
     return undefined
   }) : Promise.resolve(undefined)

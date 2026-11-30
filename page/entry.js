@@ -202,14 +202,14 @@
   function show() {
     const role = options.roleOf(saved)
     const params = new URL(location.href).searchParams
-    const requestedChoice = ['choose', 'source'].includes(params.get('role'))
+    const requestedChoice = params.get('role') === 'choose'
     const choosing = !role || requestedChoice
     if (!servicePage && service && choosing && role === 'center') {
       location.replace(new URL('?view=source&role=choose', service).href)
       return
     }
     if (servicePage && !requestedChoice && role !== 'source') {
-      location.replace(params.get('setup') === '1' ? `${entryPage}?role=choose` : entryPage)
+      location.replace(entryPage)
       return
     }
     if (!choosing && !servicePage && service && role === 'source') {
@@ -235,7 +235,7 @@
     }
     if (service) {
       const target = new URL(service)
-      target.searchParams.set('revision', saved.configRevision)
+      if (saved.configRevision) target.searchParams.set('revision', saved.configRevision)
       location.replace(target.href)
     }
     else {
@@ -282,14 +282,17 @@
     if (continueRole.disabled || !saved) return
     if (savePending) { await session.refresh(); return }
     const selection = new FormData(event.currentTarget).get('device-role')
-    if (selection === 'center') { location.assign(servicePage ? '../../settings.html?setup=1' : 'settings.html?setup=1'); return }
+    if (selection === 'center') {
+      location.assign(service ? new URL('?view=center-setup', service).href : 'settings.html?setup=1')
+      return
+    }
     if (selection !== 'source') return
     if (options.roleOf(saved) === 'source') { location.replace(entryPage); return }
     warningPending = true
     updateControls()
     try {
       if (options.centerEnabled(saved) && !await confirmCenterSwitch()) return
-      await session.submit({ schema: 2, role: 'source', enabled: true, source: saved.schema === 2 ? saved.source ?? {} : {} })
+      await session.submit({ schema: 2, role: 'source', enabled: true, source: saved.source ?? {} })
     } finally {
       warningPending = false
       updateControls()
@@ -322,7 +325,7 @@
       const enrollment = await sourceRequest('source-enrollment', 15_000, code)
       const wait = firstSourceWriteAt - performance.now()
       if (wait > 0) await new Promise(resolve => setTimeout(resolve, Math.ceil(wait)))
-      await session.submit(options.sourcePatch(enrollment.enrollmentFile))
+      await session.submit(options.sourcePatch(enrollment.enrollmentFile, saved.source?.requestTimeoutSec))
     } catch (error) {
       const code = error.message
       message('source-feedback', Object.hasOwn(enrollmentMessages, code)
@@ -359,8 +362,8 @@
         element('cancel-role').href = entryPage
       } else {
         await window.magpie.ready
-        const url = new URL(window.magpie.service ?? '', location.href)
-        if (url.origin === location.origin && url.pathname.endsWith('/_magpie/service/')) service = url
+        const href = options.pageServiceLink(window.magpie.service, location.href)
+        if (href) service = new URL(href)
       }
       await session.refresh()
     } catch { element('loading-message').textContent = '宿主尚未响应，请重新打开插件页。' }

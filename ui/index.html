@@ -12,15 +12,16 @@
             <div class="config-row"><dt>运行状态</dt><dd id="phase" class="status-text"></dd></div>
             <div class="config-row" id="retry-row" hidden><dt>下次重试</dt><dd id="retry"></dd></div>
           </dl>
-          <details class="diagnostic-details">
-            <summary class="disclosure">详细信息<span id="failure-label" class="failure-label status-text" data-tone="error" hidden>有运行异常</span></summary>
-            <dl class="config-rows">
-              <div class="config-row"><dt>宿主读取的修订</dt><dd id="loaded-revision" class="revision"></dd></div>
-              <div class="config-row"><dt>后台采用的修订</dt><dd id="applied-revision" class="revision"></dd></div>
-            </dl>
-            <p id="failure" class="config-card-body failure" hidden></p>
-          </details>
         </div>
+        <details id="runtime-details" class="diagnostic-details" hidden>
+          <summary class="disclosure">详细信息<span id="failure-label" class="failure-label status-text" data-tone="error" hidden>有运行异常</span></summary>
+          <dl class="config-rows">
+            <div class="config-row" id="saved-revision-row" hidden><dt>保存修订</dt><dd id="saved-revision" class="revision"></dd></div>
+            <div class="config-row"><dt>宿主读取的修订</dt><dd id="loaded-revision" class="revision"></dd></div>
+            <div class="config-row"><dt>后台采用的修订</dt><dd id="applied-revision" class="revision"></dd></div>
+          </dl>
+          <p id="failure" class="config-card-body failure" hidden></p>
+        </details>
       </div>
     </section>
     <section id="source-diagnostics" class="config-group" aria-labelledby="source-diagnostics-title" hidden>

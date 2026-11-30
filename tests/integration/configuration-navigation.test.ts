@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 
 const navigationScript = readFileSync(new URL('../../ui/configuration-navigation.js', import.meta.url), 'utf8')
+const optionsScript = readFileSync(new URL('../../page/options.js', import.meta.url), 'utf8')
 const revision = '11111111-1111-4111-8111-111111111111'
 
 class Element extends EventTarget {
@@ -30,17 +31,19 @@ class DocumentState extends EventTarget {
   }
 }
 
-function harness(hash = '', initialView = 'sources') {
+function harness(hash = '', search = '?back=%3Fview%3Ddetails%26period%3D30d') {
   const document = new DocumentState()
   const location = {
-    href: `http://127.0.0.1:3493/?to=${initialView}${hash}`,
+    href: `http://127.0.0.1:3493/configuration/${search}${hash}`,
     hash,
+    search,
     assigned: [] as string[],
+    reloaded: 0,
     replace(value: string) { this.assigned.push(value); this.hash = value.startsWith('#') ? value : this.hash },
     assign(value: string) { this.assigned.push(value) },
+    reload() { this.reloaded++ },
   }
   Object.assign(document.getElementById('configuration-workspace'), {
-    dataset: { service: 'http://127.0.0.1:3493/', view: initialView },
     querySelectorAll() { return links },
   })
   const links = ['sources', 'settings', 'status'].map(view => {
@@ -54,20 +57,17 @@ function harness(hash = '', initialView = 'sources') {
     location,
     history: { replaceState(_state: unknown, _title: string, value: string) { location.hash = value } },
     usageHubHost: { backSearch: () => '?view=details&period=30d' },
-    usageHubOptions: {
-      revision(value: unknown) { return typeof value === 'string' && /^[a-f0-9-]{36}$/u.test(value) ? value : '' },
-      sourceFragment(value: string) { return value.startsWith('#add') || value.startsWith('#source=') ? value : '' },
-    },
   })
   let currentView = ''
   const entered: string[] = []
   const left: string[] = []
-  runInNewContext(navigationScript, {
+  runInNewContext(`${optionsScript}\n;${navigationScript}`, {
     window, document, URL, URLSearchParams, AbortSignal, fetch: async () => new Response(), setTimeout,
   })
-  const navigation = (window as typeof window & { usageHubConfig: { register(view: string, panel: {
-    enter(route: object): void; leave(): void
-  }): void } }).usageHubConfig
+  const navigation = (window as typeof window & { usageHubConfig: {
+    register(view: string, panel: { enter(route: object): void; leave(): void }): void
+    reopenSources(): void
+  } }).usageHubConfig
   for (const view of ['sources', 'settings', 'status']) navigation.register(view, {
     enter(route) { currentView = view; entered.push(`${view}:${JSON.stringify(route)}`) },
     leave() { left.push(view) },
@@ -77,7 +77,7 @@ function harness(hash = '', initialView = 'sources') {
     location.hash = hashValue
     window.dispatchEvent(new Event(eventName))
   }
-  return { document, location, links, panels, dashboard, entered, left, route, get currentView() { return currentView } }
+  return { document, location, links, panels, dashboard, entered, left, route, navigation, get currentView() { return currentView } }
 }
 
 test('switches configuration panels and browser history without document navigation', () => {
@@ -93,15 +93,34 @@ test('switches configuration panels and browser history without document navigat
   expect(ui.currentView).toBe('sources')
   expect(ui.left).toEqual(['sources', 'settings', 'status'])
   expect(ui.location.assigned).toEqual([])
-  expect(ui.dashboard.href).toBe('http://127.0.0.1:3493/?to=dashboard&back=%3Fview%3Ddetails%26period%3D30d')
+  expect(ui.dashboard.href).toBe('http://127.0.0.1:3493/?back=%3Fview%3Ddetails%26period%3D30d')
   expect(ui.links.find(link => link.dataset.configView === 'sources')?.attributes.get('aria-current')).toBe('page')
 })
 
-test('keeps legacy source and diagnostic hashes inside the shared configuration shell', () => {
-  const sources = harness('#add', 'sources')
+test('opens source and diagnostic deep links inside the shared configuration shell', () => {
+  const sources = harness('#view=sources&add=')
   expect(sources.currentView).toBe('sources')
   expect(sources.entered[0]).toContain('"hash":"#add"')
-  const status = harness(`#revision=${revision}`, 'status')
+  expect(sources.links[0].href).toBe('#view=sources&add=')
+  sources.route('#view=settings')
+  expect(sources.links[0].href).toBe('#view=sources&add=')
+  const status = harness(`#view=status&revision=${revision}`)
   expect(status.currentView).toBe('status')
   expect(status.entered[0]).toContain(`"revision":"${revision}"`)
+  expect(harness(`#add=${revision}`).entered[0]).toContain('"hash":""')
+  expect(harness('#view=unrecognized&source=local').entered[0]).toContain('"hash":""')
+})
+
+test('reopens sources with a new document and a normalized return location', () => {
+  const fragment = `#view=sources&add=${revision}`
+  const matching = harness(fragment)
+  matching.navigation.reopenSources()
+  expect(matching.location.reloaded).toBe(1)
+  expect(matching.location.assigned).toEqual([])
+  expect(matching.location.hash).toBe(fragment)
+
+  const extra = harness(`${fragment}&unknown=fixture`, '?back=fixture&extra=fixture')
+  extra.navigation.reopenSources()
+  expect(extra.location.reloaded).toBe(0)
+  expect(extra.location.assigned).toEqual([`http://127.0.0.1:3493/configuration/?back=%3Fview%3Ddetails%26period%3D30d${fragment}`])
 })

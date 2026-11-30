@@ -66,14 +66,11 @@
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
         </button>
         <div id="billing" class="billing" hidden><span>已计价估算费用</span><strong id="billed"></strong><span id="unpriced" hidden></span></div>
-        <a id="settings" class="quiet" href="../sources/">配置</a>
+        <a id="settings" class="quiet" href="../configuration/#view=sources">配置</a>
       </div>
     </div>
     <div class="feedback"><span id="notice" class="status-text" role="status" data-tone="pending">正在读取用量…</span><button id="retry" class="quiet" type="button" hidden>重试</button><button id="reload" class="quiet" type="button" hidden>重新加载页面</button></div>
     <div id="loading" class="panel loading-stats" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-    <aside id="register-banner" class="register-banner" hidden>
-      <strong>当前仅展示中心本机用量，尚未配置其他来源。</strong><a id="register" href="../sources/#add">配置来源</a>
-    </aside>
     <div id="results" aria-busy="true" hidden>
       <div class="scope-bar">
         <div class="inline-field"><span id="source-label" class="sr-only">来源</span><button id="source" class="picker quiet" type="button" aria-labelledby="source-label source-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="source-value">全部来源</span></button></div>
@@ -116,7 +113,11 @@
           </div>
         </section>
         <section class="list-section" aria-labelledby="sources-heading">
-          <div class="toolbar list-heading"><h2 id="sources-heading" class="group-label">来源分布</h2><small id="source-metric" class="muted"></small></div>
+          <div class="toolbar list-heading">
+            <h2 id="sources-heading" class="group-label">来源分布</h2>
+            <small id="source-metric" class="muted"></small>
+            <a id="register" class="quiet" href="../configuration/#view=sources&amp;add=">添加设备</a>
+          </div>
           <ul id="summary-rows" class="source-cards" role="list" aria-labelledby="sources-heading"></ul>
         </section>
         <section class="panel model-card" aria-labelledby="models-heading">

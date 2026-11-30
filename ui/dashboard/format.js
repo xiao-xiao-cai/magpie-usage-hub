@@ -14,8 +14,8 @@ window.usageHubFormat = (() => {
     return String(value)
   }
 
-  function cost(value, unpriced = 0, axis = false) {
-    if (value === null || (value === 0 && unpriced)) return '—'
+  function cost(value, axis = false) {
+    if (value === null) return '—'
     const { rate } = window.usageHubHost.usageDisplay
     const amount = value * (rate || 1)
     const sign = rate ? '¥' : '$'
@@ -23,6 +23,10 @@ window.usageHubFormat = (() => {
     const digits = amount >= 1 ? 2 : amount > 0 && amount < 1e-3 ? 1 - Math.floor(Math.log10(amount)) : 3
     const text = digits > 100 ? amount.toExponential(1) : amount.toFixed(digits)
     return sign + text
+  }
+
+  function summaryAmount({ cost, priced, unpriced }) {
+    return priced === 0 && unpriced > 0 ? null : cost
   }
 
   function duration(value) {
@@ -71,5 +75,5 @@ window.usageHubFormat = (() => {
     return { wall, instant }
   }
 
-  return { compactCount, cost, duration, createTimeFormats, createRangeClock }
+  return { compactCount, cost, summaryAmount, duration, createTimeFormats, createRangeClock }
 })()

@@ -1,9 +1,8 @@
 import { expect, test } from 'bun:test'
-import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, realpath, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDashboard } from '../../src/center/dashboard.ts'
-import { exportEnrollment } from '../../src/center/export-enrollment.ts'
 import { createIngest } from '../../src/center/ingest.ts'
 import { createCenterLedger, openCenterLedger } from '../../src/center/ledger.ts'
 import { openCenterManagement } from '../../src/center/sources.ts'
@@ -38,7 +37,9 @@ function admin(management: Awaited<ReturnType<typeof openCenterManagement>>) {
 
 test('source contacts center, confirms creation, pushes native history and resumes through pause and rebuild', async () => {
   const { directory, remove } = await scratch()
+  const source = join(directory, 'source')
   const state = join(directory, 'magpie-usage-hub', 'push')
+  await mkdir(source, { mode: 0o700 })
   await mkdir(state, { recursive: true, mode: 0o700 })
   const path = join(state, 'center.sqlite')
   const management = await openCenterManagement(state, new URL('http://10.0.0.2:3494/'), () => {})
@@ -60,6 +61,19 @@ test('source contacts center, confirms creation, pushes native history and resum
   } })
   try {
     const send = admin(management)
+    const enroll = createSourceEnrollment(source, (url, init, signal) => fetch(new URL(url.pathname, ingest.url), { ...init, signal }))
+    async function connect(sourceId: string, revision: string) {
+      const invitation = await send({ action: 'invite', id: sourceId, revision })
+      expect(invitation.status).toBe(200)
+      const accepted = await enroll(new Request('http://127.0.0.1/api/source-enrollment', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: invitation.body.code }),
+      }))
+      expect(accepted.status).toBe(200)
+      const { enrollmentFile } = await accepted.json() as { enrollmentFile: string }
+      return await readStateJson(join(source, 'magpie-usage-hub', 'credentials'), enrollmentFile) as {
+        token: string; centerId: string; centerUrl: string
+      }
+    }
     const initial = (await send()).body
     expect(initial).toMatchObject({ ledger: 'absent', localEnabled: false, sources: [] })
     const dashboard = createDashboard(management.currentLedger, 'UTC')
@@ -71,13 +85,9 @@ test('source contacts center, confirms creation, pushes native history and resum
     expect(nativeReads).toEqual([])
     expect(await exists(path)).toBe(false)
     expect(await exists(join(directory, 'magpie-usage-hub', 'sync.lock.sqlite'))).toBe(false)
-    expect((await send({ action: 'rotate', id: sourceId, revision: registered.body.revision })).status).toBe(200)
-    const transfer = join(directory, 'sample.json')
-    await exportEnrollment(directory, sourceId, transfer)
-    const { token, centerId, centerUrl } = JSON.parse(await readFile(transfer, 'utf8'))
+    const { token, centerId, centerUrl } = await connect(sourceId, registered.body.revision)
     expect(centerUrl).toBe('http://10.0.0.2:3494/')
     expect(JSON.stringify(registered)).not.toContain(token)
-    await expect(exportEnrollment(directory, sourceId, transfer)).rejects.toThrow()
     expect((await fetch(new URL('api/sources', diagnostics.url), {
       headers: { Authorization: `Bearer ${token}` },
     })).status).toBe(403)
@@ -114,9 +124,8 @@ test('source contacts center, confirms creation, pushes native history and resum
     expect(nativeReads).toEqual(['start', 'part-2', 'live', 'start', 'part-2'])
     expect(management.currentLedger()!.readSyncProgress(sourceId).coverage?.count).toBe(2)
     const previous = (await send()).body
-    expect((await send({ action: 'rotate', id: sourceId, revision: previous.revision })).status).toBe(200)
+    const rotated = await connect(sourceId, previous.revision)
     await expect(target.checkpoint()).rejects.toMatchObject({ code: 'report_key_invalid' })
-    const rotated = await readStateJson(join(state, 'enrollments'), `${sourceId}.json`) as { token: string }
     expect(await openReportingTarget(ingest.url, rotated.token, 2000).checkpoint()).toMatchObject({ cursor: 'live' })
   } finally {
     await Promise.all([native.stop(true), ingest.stop(true), diagnostics.stop(true)])

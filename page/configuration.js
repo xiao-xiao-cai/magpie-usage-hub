@@ -7,14 +7,28 @@
   const config = window.usageHubConfig
   const element = id => document.getElementById(id)
   const inputs = Object.fromEntries(Object.keys(options.settingsView({})).map(name => [name, element(name)]))
-  const setup = !config && new URL(location.href).searchParams.get('setup') === '1'
+  const setupService = document.body?.hasAttribute('data-center-setup-service')
+  const setup = setupService || !config && new URL(location.href).searchParams.get('setup') === '1'
+  const setupBack = element('center-setup-back')
+  setupBack.hidden = !setup
+  if (setupService) setupBack.href = '../../index.html?role=choose'
+  const usesPageService = config || setupService
+  const listenerFields = ['ingestHost', 'ingestPort', 'sourceAllowedCidrs', 'reportUrl']
+  const testButton = element('test-listener')
+  const listenerResult = element('listener-result')
+  const reportAddress = element('report-address')
+  const reportHint = element('report-address-hint')
+  const reportAdvanced = element('report-advanced')
+  const adminToken = document.querySelector?.('meta[name="usage-admin-token"]')?.content
+  const testUrl = usesPageService && /^[0-9a-f]{64}$/u.test(adminToken ?? '')
+    && (config?.url('api/center-listener/test') ?? new URL('api/center-listener/test', location.href).href)
   const changeRole = element('change-role')
   if (config) {
     changeRole.href = config.url('../../index.html?role=choose')
     element('local-collection-link').hidden = false
   }
   changeRole.hidden = setup
-  element('center-setup-actions').hidden = !setup
+  element('center-setup-actions').hidden = !setup && !config
   const form = element('settings-form')
   const retry = element('retry-save')
   const reload = element('reload-options')
@@ -31,6 +45,7 @@
   let saving
   let toastTimer
   let nextWriteAt = 0
+  let listenerProbe
 
   const failures = {
     read_failed: '暂时无法读取设置。请重试，或重新打开插件页。',
@@ -47,7 +62,7 @@
       return await Promise.race([
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('bridge_timeout')), 12_000) }),
         Promise.resolve().then(async () => {
-          if (config) return window.usageHubHost.getOptions()
+          if (usesPageService) return window.usageHubHost.getOptions()
           await window.magpie.ready
           return window.magpie.options.get()
         }),
@@ -69,34 +84,112 @@
     return inputs[name].value
   }
 
+  function listenerDraft() {
+    return { ingestHost: inputValue('ingestHost'), ingestPort: inputs.ingestPort.valueAsNumber, reportUrl: inputValue('reportUrl') }
+  }
+
+  function renderAddress() {
+    const draft = listenerDraft()
+    let address = ''
+    let hint = ''
+    try { address = options.reportAddress(draft) }
+    catch { hint = '请核对监听 IP、端口和覆盖地址。' }
+    reportAddress.textContent = address || '—'
+    reportHint.textContent = address ? '保存后用于生成接入码。' : hint
+    reportHint.hidden = !reportHint.textContent
+  }
+
+  function listenerMessage(text, tone) {
+    listenerResult.textContent = text
+    if (tone) listenerResult.setAttribute('data-tone', tone)
+    else listenerResult.removeAttribute('data-tone')
+  }
+
+  function resetListenerResult() {
+    listenerProbe?.abort()
+    listenerProbe = undefined
+    testButton.disabled = !testUrl
+    listenerMessage(testUrl ? '' : '请在 Magpie Web 中测试端口。')
+  }
+
+  async function testListener() {
+    if (!testUrl || listenerProbe || !saved) return
+    const draft = listenerDraft()
+    let listener
+    try {
+      listener = options.listenerSettings(draft.ingestHost, draft.ingestPort)
+      if (!listener.ingestHost) throw new options.FieldError('ingestHost', '请先填写中心的私网 IP。')
+    } catch (error) {
+      if (error instanceof options.FieldError) inputs[error.field].setAttribute('aria-invalid', 'true')
+      listenerMessage('请输入有效的中心私网 IP 和监听端口。', 'error')
+      return
+    }
+
+    const probe = new AbortController()
+    listenerProbe = probe
+    testButton.disabled = true
+    listenerMessage('正在测试端口…', 'pending')
+    const results = {
+      available: ['端口可用。中心可以监听此地址。', 'success'],
+      active: ['此地址和端口已由本插件监听。', 'success'],
+      occupied: ['此地址的端口已被占用。请换一个端口。', 'error'],
+      address_unavailable: ['中心设备没有这个监听 IP。请核对中心的私网 IP。', 'error'],
+      permission_denied: ['中心服务没有权限监听此端口。请换一个端口。', 'error'],
+    }
+    const unavailable = '暂时无法测试端口。请重试或重新打开插件页。'
+    try {
+      const response = await fetch(testUrl, { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Magpie-Usage-Admin': adminToken }, body: JSON.stringify(listener),
+        cache: 'no-store', credentials: 'omit', redirect: 'error', signal: AbortSignal.any([probe.signal, AbortSignal.timeout(5000)]),
+      })
+      if (!response.ok) throw new Error('listener_test_unavailable')
+      const result = await response.json()
+      if (listenerProbe === probe) listenerMessage(...(Object.hasOwn(results, result?.status) ? results[result.status] : [unavailable, 'error']))
+    } catch {
+      if (listenerProbe === probe) listenerMessage(unavailable, 'error')
+    } finally {
+      if (listenerProbe === probe) {
+        listenerProbe = undefined
+        testButton.disabled = false
+      }
+    }
+  }
+
   function hasDraft(values) {
     return Object.entries(options.settingsView(saved)).some(([name, value]) => (values ? values[name] : inputValue(name)) !== value)
   }
 
   function renderSettings(newSaved, baseline = options.settingsView(saved ?? {})) {
+    const previous = listenerDraft()
     for (const [name, value] of Object.entries(options.settingsView(newSaved))) {
       if (saved && inputValue(name) !== baseline[name]) continue
       if (inputs[name].value !== value) inputs[name].value = value
     }
+    if (!saved && inputValue('reportUrl')) reportAdvanced.open = true
     saved = newSaved
+    renderAddress()
+    if (previous.ingestHost !== inputValue('ingestHost') || !Object.is(previous.ingestPort, inputs.ingestPort.valueAsNumber)) resetListenerResult()
   }
 
   function updateDiagnosticLink() {
     const revision = options.revision(saved?.configRevision)
-    element('revision-value').textContent = revision
-    element('settings-revision').hidden = !revision
     if (config) {
       if (saved) config.setRevision(revision)
       return
     }
     if (setup) return
-    const href = saved && options.pageServiceLink(window.magpie?.service, window.location.href, saved)
+    const href = saved && options.pageServiceLink(window.magpie?.service, window.location.href)
     if (!href) return
     const back = options.dashboardSearch(new URL(window.location.href).searchParams.get('back'))
     for (const [id, view] of destinations) {
-      const url = new URL(href)
-      url.searchParams.set('to', view)
+      const url = new URL(view === 'dashboard' ? './' : 'configuration/', href)
       if (back) url.searchParams.set('back', back)
+      if (view === 'dashboard' && revision) url.searchParams.set('revision', revision)
+      if (view !== 'dashboard') {
+        const fragment = new URLSearchParams({ view })
+        if (view === 'status' && revision) fragment.set('revision', revision)
+        url.hash = fragment.toString()
+      }
       element(id).href = url.href
       element(id).hidden = false
     }
@@ -111,6 +204,10 @@
     } else if (state.saved && state.saved !== saved) renderSettings(state.saved)
     updateDiagnosticLink()
     const busy = writing || refreshing
+    if (saved && setup && !setupService) {
+      const href = options.pageServiceLink(window.magpie?.service, location.href)
+      if (href) { location.replace(new URL('?view=center-setup', href).href); return }
+    }
     if (saved && !config && !setup && !options.centerEnabled(saved)) { location.replace('index.html'); return }
     reload.hidden = result !== 'read_failed' && result !== 'readback_failed'
     rebase.hidden = !differences
@@ -137,8 +234,9 @@
     if (result === 'loaded') message(unsaved ? '设置已刷新。草稿已保留。' : '')
     if (result === 'rebased') message(unsaved ? '已读取最新设置。请核对保留的草稿。' : '已读取最新设置。')
     if (result === 'confirmed') {
-      if (setup) { location.replace('index.html'); return }
+      if (setup) { location.replace(setupService ? '../../index.html' : 'index.html'); return }
       config?.saved(options.revision(saved?.configRevision))
+      resetListenerResult()
       message(unsaved ? '有未保存的更改。' : '')
       if (!unsaved) {
         savedToast.textContent = '已保存'
@@ -153,10 +251,10 @@
     submit: config?.submitOptions,
     async set(candidate) {
       try {
-        if (config) await window.usageHubHost.setOptions(candidate)
+        if (usesPageService) await window.usageHubHost.setOptions(candidate)
         else await window.magpie.options.set(candidate)
       } finally {
-        if (!config) nextWriteAt = performance.now() + optionsWriteIntervalMs
+        if (!usesPageService) nextWriteAt = performance.now() + optionsWriteIntervalMs
       }
     },
   }, render)
@@ -189,6 +287,7 @@
         if (snapshot.result === 'confirmed') continue
       } catch (error) {
         if (error instanceof options.FieldError) {
+          if (error.field === 'reportUrl') reportAdvanced.open = true
           element(error.field).setAttribute('aria-invalid', 'true')
           message(error.message, true)
         } else message('暂时无法保存，请重试。', true)
@@ -204,7 +303,9 @@
   reload.addEventListener('click', () => void session.refresh())
   rebase.addEventListener('click', session.adoptLatest)
   retry.addEventListener('click', dispatchSubmit)
-  if (setup) element('center-setup-actions').querySelector('button').addEventListener('click', event => {
+  resetListenerResult()
+  testButton.addEventListener('click', testListener)
+  if (setup || config) element('center-setup-actions').querySelector('button').addEventListener('click', event => {
     event.preventDefault()
     dispatchSubmit()
   })
@@ -220,12 +321,19 @@
       }
     }, true)
   }
-  for (const input of Object.values(inputs)) {
+  for (const [name, input] of Object.entries(inputs)) {
     input.addEventListener('input', () => {
       input.removeAttribute('aria-invalid')
+      if (name === 'ingestHost' || name === 'ingestPort') resetListenerResult()
+      if (name === 'ingestHost' || name === 'ingestPort' || name === 'reportUrl') renderAddress()
       if (saved && !saving && !snapshot.differences && !snapshot.pending) message(hasDraft() ? '有未保存的更改。' : '')
     })
-    if (!setup) input.addEventListener('change', dispatchSubmit)
+    if (!setup) input.addEventListener('change', () => {
+      if (!saved) return
+      const stored = options.settingsView(saved)
+      if (config && listenerFields.some(field => inputValue(field) !== stored[field])) return
+      dispatchSubmit()
+    })
   }
   form.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.isComposing && event.target.tagName === 'INPUT'

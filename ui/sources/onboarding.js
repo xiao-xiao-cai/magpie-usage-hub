@@ -9,7 +9,6 @@ const usageHubSources = (() => {
     ['source_not_waiting', '该来源尚未连接，或已暂停。'],
     ['creation_confirmation_expired', '建库确认已失效，请重新发起。'],
     ['creation_confirmation_busy', '请稍后再发起建库。'],
-    ['ledger_version_unsupported', '发现旧版中心账本，请按部署指南完成开发期切换。'],
     ['ledger_initialization_incomplete', '发现未完成初始化的账本，请核对中心状态目录。'],
     ['source_rebuild_not_required', '来源的重建状态已变化。请刷新后核对。'],
     ['source_save_failed', '来源设置保存失败，可重试。'],

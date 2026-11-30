@@ -1,5 +1,5 @@
 .dashboard p { margin: 0; }
-.dashboard-actions, .scope-bar, .panel-title, .feedback, .billing, .row-pages, .register-banner, .inline-field, .trend-controls, .trend-inspection { display: flex; align-items: center; }
+.dashboard-actions, .scope-bar, .panel-title, .feedback, .billing, .row-pages, .inline-field, .trend-controls, .trend-inspection { display: flex; align-items: center; }
 .dashboard .dashboard-toolbar { justify-content: flex-start; }
 .dashboard-actions { margin-inline-start: auto; min-width: 0; max-width: 100%; flex-wrap: wrap; align-items: baseline; justify-content: end; gap: 4px 10px; }
 .dashboard-actions > .refresh-icon { align-self: center; }
@@ -61,8 +61,6 @@
 .range-popover #range-error:not(:empty) { margin: 6px 2px 0; color: var(--red); font-size: var(--text-secondary); }
 .feedback { min-width: 0; flex-wrap: wrap; gap: 4px 8px; font-size: var(--text-control); color: var(--muted); }
 .feedback > :not([hidden]):not(:empty) { margin-block: 4px; }
-.register-banner { margin-block: 8px; padding: 8px 12px; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; border: 1px solid var(--line); background: var(--accent-soft); border-radius: 10px; font-size: var(--text-control); }
-.register-banner a { flex-shrink: 0; color: var(--accent); font-weight: 600; }
 #overview { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--section-gap); }
 .exact-value { width: fit-content; max-width: 100%; }
 .kpi h2 { margin: 0; color: var(--muted); font-size: var(--text-label); font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
@@ -105,8 +103,9 @@
   .x-axis > :nth-child(2):nth-last-child(2) { display: none; }
 }
 .list-section { container-type: inline-size; }
-.list-heading { padding-inline: 2px; margin-block-end: 4px; }
+.list-heading { justify-content: flex-start; padding-inline: 2px; margin-block-end: 4px; }
 .list-heading small { font-size: var(--text-label); }
+.list-heading .quiet { margin-inline-start: auto; }
 .source-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--section-gap); list-style: none; padding: 0; margin: 0; }
 .source-card {
   display: grid;
@@ -170,7 +169,7 @@
 .heatmap-grid tfoot td { white-space: nowrap; }
 .heatmap-grid .heatmap-cell { display: block; width: 100%; height: 14px; min-height: 0; padding: 0; border: 0; border-radius: 2.5px; }
 .heatmap-grid .heatmap-cell:hover { outline: 1px solid var(--fg-2); outline-offset: -1px; }
-.heatmap-grid .heatmap-cell:focus-visible { outline: 1px solid var(--fg); outline-offset: 0; }
+.heatmap-grid .heatmap-cell:focus-visible { position: relative; z-index: 1; outline: var(--focus-ring); outline-offset: 1px; box-shadow: 0 0 0 1px var(--card); }
 .heatmap-card :is(button, i)[data-level="0"] { background: var(--pill); }
 .heatmap-card :is(button, i)[data-level="1"] { background: color-mix(in srgb, var(--accent) 22%, var(--pill)); }
 .heatmap-card :is(button, i)[data-level="2"] { background: color-mix(in srgb, var(--accent) 45%, var(--pill)); }
