@@ -1,0 +1,48 @@
+{
+  "name": "magpie-usage-hub",
+  "version": "1.0.0",
+  "private": true,
+  "description": "View request counts, token usage, and costs across your Magpie devices in one dashboard.",
+  "keywords": ["magpie-page"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xiao-xiao-cai/magpie-usage-hub.git"
+  },
+  "type": "module",
+  "exports": {
+    "./server": "./server.ts"
+  },
+  "files": [
+    "CHANGELOG.md",
+    "server.ts",
+    "src/",
+    "page/",
+    "ui/"
+  ],
+  "magpie": {
+    "name": "Magpie Usage Hub",
+    "summary": {
+      "en": "Sync native Magpie usage and query usage summaries by source and time range.",
+      "zh": "同步 Magpie 原生用量，按来源和时段查询用量汇总。",
+      "zh-TW": "同步 Magpie 原生用量，依來源與時段查詢用量摘要。",
+      "ja": "Magpie の使用量を同期し、送信元と期間ごとに集計を確認できます。",
+      "de": "Synchronisiert Magpie-Nutzungsdaten und zeigt Übersichten nach Quelle und Zeitraum."
+    },
+    "page": {
+      "title": "Magpie Usage Hub",
+      "file": "page/index.html",
+      "service": { "port": 3493, "option": "servicePort" }
+    },
+    "permissions": ["usage:day"],
+    "options": {}
+  },
+  "scripts": {
+    "pack:release": "node scripts/pack-release.mjs",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.2",
+    "typescript": "5.9.3"
+  }
+}

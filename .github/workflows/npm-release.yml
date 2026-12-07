@@ -1,0 +1,78 @@
+name: npm 预览版
+
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: 通过 npm Trusted Publishing 提交审批
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-preview-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  pack:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.21.0'
+
+      - name: 校验版本标签
+        env:
+          RELEASE_REF: ${{ github.ref }}
+        run: |
+          version=$(node -p 'require("./package.json").version')
+          test "$RELEASE_REF" = "refs/tags/v$version"
+          git merge-base --is-ancestor HEAD origin/main
+
+      - name: 校验版本更新记录并生成发行包与发布说明
+        run: npm run pack:release
+
+      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: npm-preview-${{ github.ref_name }}
+          path: dist/release
+          if-no-files-found: error
+
+  stage:
+    if: inputs.stage
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.21.0'
+          registry-url: https://registry.npmjs.org
+
+      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+        with:
+          name: npm-preview-${{ github.ref_name }}
+          path: release
+
+      - name: 提交 npm 审批
+        working-directory: release
+        env:
+          VERSION_TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum --check SHA256SUMS
+          npm stage publish "./magpie-usage-hub-${VERSION_TAG#v}.tgz" --access public --tag preview

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en" data-locale-pending>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="usage-admin-token" content="__USAGE_ADMIN_TOKEN__">
+  <title data-t="Configuration · Magpie Usage Hub">Magpie Usage Hub</title>
+  <link rel="stylesheet" href="../theme.css">
+  <link rel="stylesheet" href="../shared.css">
+  <link rel="stylesheet" href="../configuration.css">
+  <link rel="stylesheet" href="../sources/sources.css">
+  <link rel="stylesheet" href="../status/status.css">
+  <script defer src="../options.js"></script>
+  <script defer src="../messages.js"></script>
+  <script defer src="../i18n.js"></script>
+  <script defer src="../host.js"></script>
+  <script defer src="../configuration-navigation.js"></script>
+  <script defer src="../configuration.js"></script>
+  <script defer src="../sources/onboarding.js"></script>
+  <script defer src="../sources/sources.js"></script>
+  <script defer src="../status/status.js"></script>
+  <script defer src="../segmented.js"></script>
+</head>
+<body>
+  <main class="workspace config-workspace" aria-label="Configuration" id="configuration-workspace" data-t-aria-label="Configuration">
+    <header class="page-toolbar config-toolbar">
+      <nav id="config-nav" class="config-nav" aria-label="Configuration pages" data-t-aria-label="Configuration pages">
+        <a id="sources-link" class="quiet" href="#view=sources" data-config-view="sources" data-t="Source management">Source management</a>
+        <a id="settings-link" class="quiet" href="#view=settings" data-config-view="settings" data-t="Hub settings">Hub settings</a>
+        <a id="status-link" class="quiet" href="#view=status" data-config-view="status" data-t="Diagnostics">Diagnostics</a>
+      </nav>
+      <a id="back-dashboard" class="quiet" href="../dashboard/" data-t="Back to dashboard">Back to dashboard</a>
+    </header>
+    <div id="config-sources" hidden>__SOURCES__</div>
+    <div id="config-settings" hidden>__SETTINGS__</div>
+    <div id="config-status" hidden>__STATUS__</div>
+  </main>
+</body>
+</html>

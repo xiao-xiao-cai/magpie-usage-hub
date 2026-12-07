@@ -1,0 +1,108 @@
+    <section id="sources-section" class="config-group" aria-labelledby="sources-heading">
+      <header class="config-group-head">
+        <h2 id="sources-heading" class="group-label" data-t="Usage sources">Usage sources</h2>
+        <div class="config-actions">
+          <button id="refresh-sources" class="refresh-icon" type="button" aria-label="Refresh source list" title="Refresh source list" data-t-aria-label="Refresh source list" data-t-title="Refresh source list">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+          </button>
+          <button id="local-collection" class="quiet" type="button" disabled data-t="Enable local collection">Enable local collection</button>
+          <button id="add-source" class="primary" type="button" data-t="Add device">Add device</button>
+        </div>
+      </header>
+      <div id="sources-card" class="panel list-panel config-card">
+        <div id="source-availability" class="config-card-body">
+          <p id="sources-notice" class="notice status-text" role="status" data-tone="pending" data-t="Loading sources…">Loading sources…</p>
+          <p id="management-reentry" hidden><button id="resume-management" class="quiet" type="button" data-t="Reopen Sources">Reopen Sources</button></p>
+        </div>
+        <div id="sources-empty" class="empty-state" hidden><strong data-t="No sources registered yet">No sources registered yet</strong><p data-t="Select Add device to register the first source.">Select Add device to register the first source.</p></div>
+        <ul id="sources-rows" class="source-list" role="list" aria-labelledby="sources-heading" hidden></ul>
+      </div>
+    </section>
+
+    <section id="editor" aria-labelledby="source-title" hidden>
+      <div id="editor-availability"></div>
+      <header class="config-group-head">
+        <h2 id="source-title" class="group-label" tabindex="-1" data-t="Add device">Add device</h2>
+        <div class="config-actions">
+          <button id="reset-source" class="quiet" type="button" data-t="Back to source list">Back to source list</button>
+          <button id="refresh-editor" class="refresh-icon" type="button" aria-label="Refresh source status" title="Refresh source status" data-t-aria-label="Refresh source status" data-t-title="Refresh source status">
+            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+          </button>
+        </div>
+      </header>
+      <div id="leave-confirmation" class="confirmation" role="group" aria-labelledby="leave-text" hidden>
+        <p id="leave-text" data-t="There are unsaved changes.">There are unsaved changes.</p>
+        <div class="config-actions"><button id="keep-editing" class="quiet" type="button" data-t="Continue editing">Continue editing</button><button id="discard-source" class="danger-fill" type="button" data-t="Discard changes and go back">Discard changes and go back</button></div>
+      </div>
+      <section id="source-overview-group" class="config-group" aria-label="Sync status" hidden data-t-aria-label="Sync status">
+        <div id="source-overview" class="panel config-card">
+          <dl id="source-facts" class="config-rows"></dl>
+          <div class="config-card-body config-actions config-actions-end">
+            <a id="local-source-hint" class="quiet" href="#view=settings" data-config-view="settings" hidden data-t="Open Hub settings">Open Hub settings</a>
+            <a id="source-usage" class="quiet" href="../dashboard/" hidden data-t="View this source&#x27;s usage">View this source&#x27;s usage</a>
+            <button id="approve-source" class="primary" type="button" hidden data-t="Approve enrollment">Approve enrollment</button>
+            <button id="issue-enrollment" class="quiet" type="button" hidden data-t="Copy enrollment code">Copy enrollment code</button>
+            <button id="rebuild-source" class="quiet" type="button" hidden data-t="Rebuild this source">Rebuild this source</button>
+          </div>
+        </div>
+      </section>
+      <section id="source-connection-group" class="config-group" aria-labelledby="source-form-title" hidden>
+        <header id="source-form-heading" class="config-group-head" hidden><h3 id="source-form-title" class="group-label" data-t="Connection settings">Connection settings</h3></header>
+        <form id="source-form" class="panel config-card" novalidate>
+          <fieldset id="source-fields" disabled aria-labelledby="source-form-title">
+            <div class="form-field config-row">
+              <label for="source-name" data-t="Source name">Source name</label>
+              <input id="source-name" type="text" autocomplete="off" required>
+            </div>
+            <div class="config-row" id="source-enabled-row">
+              <span id="source-enabled-label" data-t="Accept reports from this source">Accept reports from this source</span>
+              <div class="segmented config-switch" role="radiogroup" aria-labelledby="source-enabled-label">
+                <label><input id="source-enabled-off" class="sr-only" type="radio" name="source-enabled"><span data-t="Pause">Pause</span></label>
+                <label><input id="source-enabled" class="sr-only" type="radio" name="source-enabled" checked><span data-t="Enable">Enable</span></label>
+              </div>
+            </div>
+            <div class="config-card-body config-actions config-actions-end">
+              <button id="save-source" class="primary" type="submit" disabled data-t="Register source">Register source</button>
+            </div>
+          </fieldset>
+        </form>
+      </section>
+      <div id="source-feedback" class="config-card-body">
+        <p id="source-notice" class="notice status-text" role="status"></p>
+        <div id="revision-review" hidden>
+          <p id="latest-source" class="muted"></p>
+          <button id="review-latest" type="button" data-t="Load latest revision and keep the draft">Load latest revision and keep the draft</button>
+        </div>
+      </div>
+      <section id="source-guide" class="config-group" aria-labelledby="source-guide-title" hidden>
+        <header class="config-group-head"><h3 id="source-guide-title" class="group-label" data-t="Set up the source device">Set up the source device</h3></header>
+        <div class="source-guide-body">
+          <p id="enrollment-instructions" data-t="The enrollment code can be copied after registering the device.">The enrollment code can be copied after registering the device.</p>
+          <ol>
+            <li data-t="Install Magpie Usage Hub on the source device and select Source.">Install Magpie Usage Hub on the source device and select Source.</li>
+            <li data-t="In Magpie Web on the source device, paste the enrollment code and select Save and connect.">In Magpie Web on the source device, paste the enrollment code and select Save and connect.</li>
+            <li data-t="The source connects to the hub. For the first database setup, approve enrollment here and confirm creation.">The source connects to the hub. For the first database setup, approve enrollment here and confirm creation.</li>
+          </ol>
+        </div>
+      </section>
+    </section>
+    <dialog id="enrollment-dialog" class="panel" aria-labelledby="enrollment-title">
+      <h2 id="enrollment-title" data-t="Enrollment code">Enrollment code</h2>
+      <p id="enrollment-details" data-t="The enrollment code is valid for 10 minutes. The previous reporting credentials expire after this source enrolls.">The enrollment code is valid for 10 minutes. The previous reporting credentials expire after this source enrolls.</p>
+      <div class="form-field">
+        <input id="issued-enrollment" aria-labelledby="enrollment-title" aria-describedby="enrollment-details" readonly autocomplete="off" spellcheck="false">
+      </div>
+      <p id="enrollment-copy-status" class="notice status-text" role="status"></p>
+      <div class="config-actions">
+        <button id="close-enrollment" class="quiet" type="button" data-t="Close">Close</button>
+        <button id="copy-enrollment" class="primary" type="button" data-t="Copy enrollment code">Copy enrollment code</button>
+      </div>
+    </dialog>
+    <dialog id="action-confirmation" class="panel" aria-labelledby="confirmation-title" aria-describedby="confirmation-text">
+      <h2 id="confirmation-title"></h2>
+      <p id="confirmation-text"></p>
+      <form method="dialog" class="config-actions">
+        <button id="cancel-action" class="quiet" type="button" value="cancel" autofocus data-t="Cancel">Cancel</button>
+        <button id="confirm-action" class="primary" type="button" value="confirm" data-t="Confirm">Confirm</button>
+      </form>
+    </dialog>

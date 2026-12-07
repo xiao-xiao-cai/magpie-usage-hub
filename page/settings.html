@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en" data-locale-pending>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title data-t="Hub settings · Magpie Usage Hub">Magpie Usage Hub</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="shared.css">
+  <link rel="stylesheet" href="configuration.css">
+  <script defer src="_magpie/bridge.js"></script>
+  <script defer src="messages.js"></script>
+  <script defer src="i18n.js"></script>
+  <script defer src="options.js"></script>
+  <script defer src="configuration.js"></script>
+</head>
+<body>
+  <main class="workspace config-workspace" aria-label="Hub settings" data-t-aria-label="Hub settings">
+    <header class="page-toolbar config-toolbar">
+      <nav class="config-nav" aria-label="Configuration pages" data-t-aria-label="Configuration pages"><a id="sources-link" class="quiet" hidden data-t="Source management">Source management</a><span class="quiet" aria-current="page" data-t="Hub settings">Hub settings</span><a id="diagnostic-link" class="quiet" hidden data-t="Diagnostics">Diagnostics</a></nav>
+      <a id="return-dashboard" class="quiet" hidden data-t="Back to dashboard">Back to dashboard</a>
+    </header>
+
+    <section class="settings-content" aria-label="Hub settings" data-t-aria-label="Hub settings">
+      <div class="config-actions"><a id="change-role" class="quiet" href="index.html?role=choose" data-t="Change device role">Change device role</a><a id="local-collection-link" class="quiet" href="#view=sources" data-config-view="sources" hidden data-t="Configure local collection on the hub">Configure local collection on the hub</a></div>
+      <div id="settings-recovery" hidden>
+        <ul id="options-difference" class="difference" hidden></ul>
+        <div class="config-actions">
+          <button id="retry-save" class="primary" type="button" hidden data-t="Retry saving">Retry saving</button>
+          <button id="reload-options" class="quiet" type="button" hidden data-t="Read again">Read again</button>
+          <button id="rebase-options" class="quiet" type="button" hidden data-t="Load latest settings and keep the draft">Load latest settings and keep the draft</button>
+        </div>
+      </div>
+      <form id="settings-form" novalidate>
+        <fieldset id="settings-fields" disabled aria-label="Hub settings" data-t-aria-label="Hub settings">
+          <section class="config-group" aria-labelledby="collection-heading">
+            <header class="config-group-head"><h2 id="collection-heading" class="group-label" data-t="Local gateway">Local gateway</h2></header>
+            <div class="panel config-card">
+              <p id="settings-message" class="config-card-body feedback status-text" role="status" data-tone="pending" data-t="Loading settings…">Loading settings…</p>
+              <div class="form-field config-row">
+                <div><label for="centerGatewayUrl" data-t="Gateway URL">Gateway URL</label><small id="gateway-hint" data-t="Leave blank to use the local loopback gateway.">Leave blank to use the local loopback gateway.</small></div>
+                <input id="centerGatewayUrl" type="url" placeholder="http://127.0.0.1:3425" autocomplete="off" spellcheck="false" aria-describedby="gateway-hint">
+              </div>
+              <div class="form-field config-row">
+                <label for="requestTimeoutSec" data-t="Gateway request timeout (seconds)">Gateway request timeout (seconds)</label>
+                <input id="requestTimeoutSec" type="number" min="1" max="120" step="1" value="30" required>
+              </div>
+            </div>
+          </section>
+          <section class="config-group" aria-labelledby="remote-heading">
+            <header class="config-group-head"><h2 id="remote-heading" class="group-label" data-t="Source reporting">Source reporting</h2></header>
+            <div class="panel config-card">
+              <div class="form-field config-row">
+                <div><label for="ingestHost" data-t="Listen IP">Listen IP</label><small id="ingest-hint" data-t="Enter the hub&#x27;s private IP. Leave blank to disable receiving.">Enter the hub&#x27;s private IP. Leave blank to disable receiving.</small></div>
+                <input id="ingestHost" type="text" autocomplete="off" spellcheck="false" placeholder="192.168.0.100" aria-describedby="ingest-hint">
+              </div>
+              <div class="form-field config-row">
+                <div><label for="ingestPort" data-t="Listen port">Listen port</label><small id="listen-port-hint" data-t="Leave blank to choose an available port automatically.">Leave blank to choose an available port automatically.</small></div>
+                <div class="listener-controls">
+                  <input id="ingestPort" type="number" min="1" max="65535" step="1" aria-describedby="listen-port-hint" placeholder="Automatic" data-t-placeholder="Automatic">
+                  <button id="test-listener" type="button" aria-describedby="listener-result" disabled data-t="Test port">Test port</button>
+                </div>
+              </div>
+              <p id="listener-result" class="config-card-body feedback status-text" role="status" data-t="Test the port in Magpie Web.">Test the port in Magpie Web.</p>
+              <div class="form-field config-row">
+                <div><label for="sourceAllowedCidrs" data-t="Allowed private networks">Allowed private networks</label><small id="source-range-hint" data-t="Enter the sources&#x27; CIDR ranges as seen by the hub. Separate ranges with commas or spaces.">Enter the sources&#x27; CIDR ranges as seen by the hub. Separate ranges with commas or spaces.</small></div>
+                <input id="sourceAllowedCidrs" type="text" maxlength="2048" placeholder="192.168.0.101/32" autocomplete="off" spellcheck="false" aria-describedby="source-range-hint">
+              </div>
+              <dl class="config-rows">
+                <div class="config-row">
+                  <dt><span data-t="Enrollment address">Enrollment address</span><small id="report-address-hint" hidden></small></dt>
+                  <dd><code id="report-address">—</code></dd>
+                </div>
+              </dl>
+              <details id="report-advanced" class="config-card-body config-advanced">
+                <summary class="disclosure" data-t="Advanced settings">Advanced settings</summary>
+                <div class="form-field config-row">
+                  <div><label for="reportUrl" data-t="Override enrollment address">Override enrollment address</label><small id="report-url-hint" data-t="For port forwarding or an HTTPS reverse proxy, enter the private base URL the source uses.">For port forwarding or an HTTPS reverse proxy, enter the private base URL the source uses.</small></div>
+                  <input id="reportUrl" type="url" placeholder="https://192.168.0.100:443" autocomplete="off" spellcheck="false" aria-describedby="report-url-hint">
+                </div>
+              </details>
+            </div>
+          </section>
+          <section class="config-group" aria-labelledby="display-heading">
+            <header class="config-group-head"><h2 id="display-heading" class="group-label" data-t="Dashboard display">Dashboard display</h2></header>
+            <div class="panel config-card form-field config-row">
+              <label for="timeZone" data-t="Dashboard time zone">Dashboard time zone</label>
+              <input id="timeZone" class="config-input-short" type="text" placeholder="Asia/Shanghai" autocomplete="off" spellcheck="false">
+            </div>
+          </section>
+          <div class="config-actions config-actions-end center-save-actions" id="center-setup-actions" hidden>
+            <a id="center-setup-back" class="quiet" href="index.html?role=choose" hidden data-t="Back to role selection">Back to role selection</a>
+            <button type="submit" class="primary" data-t="Save hub settings">Save hub settings</button>
+          </div>
+        </fieldset>
+      </form>
+      <div id="settings-saved" role="status" aria-atomic="true"></div>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,56 @@
+#sources-section > .list-panel:not(:has(> :not([hidden]))) { display: none; }
+#sources-empty { margin: 0; }
+.source-list-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(7rem, 17%) minmax(9rem, 22%) auto; align-items: center; gap: 4px 12px; min-height: 48px; padding: 8px 14px; }
+.source-list-row:first-child { border-block-start: 0; }
+.source-list-name { overflow-wrap: anywhere; }
+.source-list-name strong { font-weight: 500; }
+.source-list-name small, .source-list-time small { display: block; color: var(--muted); font-size: var(--text-label); }
+.source-list-time { text-align: end; }
+.source-list-time, .source-list-status { color: var(--fg-2); font-size: var(--text-control); overflow-wrap: anywhere; }
+.source-list-time { font-variant-numeric: tabular-nums; }
+.source-list-action { justify-self: end; }
+.source-sync-indicator { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px; max-inline-size: 9rem; text-align: start; }
+.source-sync-track { display: block; grid-column: 1 / -1; width: min(100%, 9rem); min-width: 4rem; height: 3px; border-radius: 2px; overflow: hidden; background: var(--line); }
+.config-rows .source-sync-indicator { margin-inline-start: auto; }
+.source-sync-track::before { content: ""; display: block; height: 100%; border-radius: inherit; }
+.source-sync-track.has-value::before { width: var(--sync-percent); background: var(--accent); }
+.source-sync-indicator[data-progress="active"] .source-sync-track:not(.has-value)::before { width: 35%; background: var(--accent); animation: source-sync-slide 1.6s ease-in-out infinite alternate; }
+.source-sync-indicator[data-progress="done"] .source-sync-track::before { background: var(--green); }
+.source-sync-indicator[data-progress="error"] .source-sync-track { background: var(--red-soft); }
+.source-sync-indicator[data-progress="error"] .source-sync-track.has-value::before { background: var(--red); }
+.source-sync-count, .source-sync-percent { color: var(--fg-2); font-size: var(--text-label); font-variant-numeric: tabular-nums; }
+.source-sync-count { grid-column: 1 / -1; text-align: end; }
+.source-sync-percent { grid-column: 2; grid-row: 1; text-align: end; white-space: nowrap; }
+@keyframes source-sync-slide { from { transform: translateX(0); } to { transform: translateX(185%); } }
+@media (prefers-reduced-motion: reduce) { .source-sync-indicator[data-progress="active"] .source-sync-track:not(.has-value)::before { animation: none; } }
+#leave-confirmation:not([hidden]) + .config-group { margin-block-start: var(--section-gap); }
+#leave-confirmation[hidden] + #source-overview-group[hidden] + .config-group { margin-block-start: 0; }
+#editor fieldset {
+  border: 0;
+  min-inline-size: 0;
+  padding: 0;
+  margin: 0;
+}
+.source-guide-body { padding-inline: 2px; color: var(--fg-2); font-size: var(--text-control); }
+.source-guide-body ol { padding-inline-start: 18px; margin: 0 0 8px; }
+.source-guide-body li + li { margin-block-start: 4px; }
+.source-guide-links { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
+#source-feedback { overflow-wrap: anywhere; }
+#source-feedback:not(:has(.notice:not(:empty), #revision-review:not([hidden]))) { display: none; }
+#source-feedback .notice:not(:empty) + #revision-review { margin-block-start: 6px; }
+#leave-confirmation { padding: 8px 14px; border: 1px solid var(--line); background: var(--card); border-radius: var(--card-radius); }
+.confirmation p, #latest-source { margin: 0 0 6px; }
+#source-title { overflow-wrap: anywhere; }
+.notice { margin: 0; font-size: var(--text-control); color: var(--fg-2); overflow-wrap: anywhere; }
+#source-availability { border-block-start: 0; }
+#editor-availability > #source-availability { border: 1px solid var(--line); background: var(--card); border-radius: var(--card-radius); margin-block-end: 8px; }
+#source-availability:has(#sources-notice:empty):has(#management-reentry[hidden]) { display: none; }
+#management-reentry { margin: 4px 0 0; }
+
+@container (max-width: 570px) {
+  .source-list-row { grid-template-columns: minmax(0, auto) minmax(0, 1fr) auto; column-gap: 8px; }
+  .source-list-name { grid-column: 1 / 3; }
+  .source-list-action { grid-column: 3; grid-row: 1 / span 2; }
+  .source-list-status { grid-column: 1; grid-row: 2; font-size: var(--text-label); }
+  .source-list-time { grid-column: 2; grid-row: 2; text-align: start; font-size: var(--text-label); }
+}

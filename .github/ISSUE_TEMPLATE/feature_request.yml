@@ -1,0 +1,39 @@
+name: 功能建议
+description: 提出新功能或现有功能的改进建议
+title: "[Feature] "
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: 请先搜索已有 Issue，看看是否已有类似建议。
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景
+      description: 你在怎样的设备、角色或工作流程中需要这项功能？
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 当前遇到的问题
+      description: 哪些操作比较困难，或哪些信息目前无法获得？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 希望实现的功能
+      description: 描述希望增加或改善的能力，以及它能够解决什么问题。
+    validations:
+      required: true
+  - type: textarea
+    id: usage
+    attributes:
+      label: 预期使用方式
+      description: 可以描述操作步骤、希望看到的结果或现有替代方案。
+  - type: textarea
+    id: additional
+    attributes:
+      label: 补充信息
+      description: 可以添加参考链接、示意图或脱敏后的示例。

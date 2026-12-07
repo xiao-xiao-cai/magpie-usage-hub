@@ -1,0 +1,55 @@
+/* Plugin documents paint before the host sends its explicit theme. */
+:root {
+  color-scheme: light only;
+  --bg: var(--magpie-bg, light-dark(#f4f4f6, #1a1a1e));
+  --card: var(--magpie-card, light-dark(#fff, #232327));
+  --card-2: light-dark(#f9f9fb, #1f1f23);
+  --fg: var(--magpie-fg, light-dark(#1c1c21, #ededf1));
+  --fg-2: var(--magpie-fg-2, light-dark(#4b4b53, #b9b9c1));
+  --muted: var(--magpie-muted, light-dark(#85858d, #9c9ca6));
+  --faint: var(--magpie-faint, light-dark(#b9b9c2, #90909a));
+  --line: var(--magpie-line, light-dark(#e3e3e8, #333339));
+  --line-2: light-dark(#ececf0, #2c2c32);
+  --pill: light-dark(#f1f1f4, #2d2d33);
+  --pill-hover: light-dark(#e9e9ee, #36363d);
+  --control-fg: light-dark(#63636b, #a1a1aa);
+  --sel: light-dark(#ecebfb, #33345a);
+  --accent: var(--magpie-accent, light-dark(#4f46e5, #a5b4fc));
+  --accent-soft: var(--magpie-accent-soft, light-dark(#eeedfd, #2b2c47));
+  --accent-fg: var(--magpie-accent-fg, light-dark(#fff, #14142a));
+  --green: var(--magpie-green, light-dark(#189a58, #6fd99b));
+  --amber: var(--magpie-amber, light-dark(#b45309, #f2b544));
+  --red: var(--magpie-red, light-dark(#d64545, #f28b82));
+  --red-soft: color-mix(in oklab, var(--red) 12%, var(--card));
+  --danger-fill: light-dark(#c73535, var(--red));
+  --danger-fg: light-dark(#fff, #14142a);
+  --segment-fill: light-dark(var(--card), rgb(255 255 255 / .15));
+  --segment-shadow: inset 0 .5px 0 light-dark(rgb(0 0 0 / .08), rgb(255 255 255 / .08)),
+    0 1px 2px light-dark(rgb(0 0 0 / .14), rgb(0 0 0 / .3));
+  --popover-bg: light-dark(rgb(255 255 255 / .94), rgb(38 38 43 / .96));
+  --popover-shadow: 0 16px 44px light-dark(rgb(20 22 30 / .16), rgb(0 0 0 / .55)),
+    0 2px 8px light-dark(rgb(20 22 30 / .06), rgb(0 0 0 / .3)),
+    0 0 0 .5px light-dark(rgb(20 22 30 / .1), rgb(255 255 255 / .1));
+
+  --font: var(--magpie-font, -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif);
+  --code: var(--magpie-code, ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, monospace);
+  --text-body: 13px;
+  --text-control: 12.5px;
+  --text-secondary: 11.5px;
+  --text-label: 11px;
+  --text-caption: 10.5px;
+  --text-metric: 20px;
+
+  --content-width: 1200px;
+  --section-gap: 8px;
+  --card-padding: 12px 14px 11px;
+  --card-radius: 12px;
+  --control-radius: 7px;
+  --segment-height: 24px;
+  --focus-ring: 2px solid var(--accent);
+}
+
+:root[data-theme="dark"] { color-scheme: dark; }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) { color-scheme: dark; }
+}

@@ -1,0 +1,47 @@
+    <section class="config-group" aria-labelledby="runtime-heading">
+      <header class="config-group-head">
+        <h2 id="runtime-heading" class="group-label" data-t="Plugin host">Plugin host</h2>
+        <button id="refresh" class="refresh-icon" type="button" aria-label="Refresh diagnostics" title="Refresh diagnostics" data-t-aria-label="Refresh diagnostics" data-t-title="Refresh diagnostics">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+        </button>
+      </header>
+      <div class="panel config-card">
+        <p id="notice" class="config-card-body status-text" role="status" data-tone="pending" data-t="Loading background status…">Loading background status…</p>
+        <div id="status" hidden>
+          <dl class="config-rows">
+            <div class="config-row"><dt data-t="Runtime status">Runtime status</dt><dd id="phase" class="status-text"></dd></div>
+            <div class="config-row" id="receiver-row" hidden><dt data-t="Source reporting">Source reporting</dt><dd id="receiver-status" class="status-text"></dd></div>
+            <div class="config-row" id="retry-row" hidden><dt data-t="Next retry">Next retry</dt><dd id="retry"></dd></div>
+          </dl>
+        </div>
+        <details id="runtime-details" class="diagnostic-details" hidden>
+          <summary class="disclosure"><span data-t="Details">Details</span><span id="failure-label" class="failure-label status-text" data-tone="error" hidden data-t="Runtime issue">Runtime issue</span></summary>
+          <dl class="config-rows">
+            <div class="config-row" id="saved-revision-row" hidden><dt data-t="Saved revision">Saved revision</dt><dd id="saved-revision" class="revision"></dd></div>
+            <div class="config-row"><dt data-t="Revision read by host">Revision read by host</dt><dd id="loaded-revision" class="revision"></dd></div>
+            <div class="config-row"><dt data-t="Revision applied by worker">Revision applied by worker</dt><dd id="applied-revision" class="revision"></dd></div>
+          </dl>
+          <p id="failure" class="config-card-body failure" hidden></p>
+        </details>
+      </div>
+    </section>
+    <section id="source-diagnostics" class="config-group" aria-labelledby="source-diagnostics-title" hidden>
+      <header class="config-group-head"><h2 id="source-diagnostics-title" class="group-label" data-t="Remote source sync">Remote source sync</h2></header>
+      <p id="source-diagnostics-notice" class="status-text" role="status"></p>
+      <div id="source-diagnostics-list" class="panel list-panel"></div>
+    </section>
+    <section id="collector" class="config-group" aria-labelledby="collector-heading" hidden>
+      <header class="config-group-head"><h2 id="collector-heading" class="group-label" data-t="Local collection on hub">Local collection on hub</h2></header>
+      <div class="panel config-card">
+        <dl class="config-rows">
+          <div class="config-row"><dt data-t="Collection status">Collection status</dt><dd id="collector-phase" class="status-text"></dd></div>
+          <div class="config-row" id="last-sync-row"><dt data-t="Last completed sync">Last completed sync</dt><dd id="last-sync"></dd></div>
+          <div class="config-row" id="last-page-row"><dt data-t="Last confirmed usage page">Last confirmed usage page</dt><dd id="last-page"></dd></div>
+          <div class="config-row" id="collector-retry-row" hidden><dt data-t="Next collection retry">Next collection retry</dt><dd id="collector-retry"></dd></div>
+        </dl>
+        <details id="collector-details" class="diagnostic-details" hidden>
+          <summary class="disclosure"><span data-t="Details">Details</span><span id="collector-failure-label" class="failure-label status-text" data-tone="error" hidden data-t="Collection issue">Collection issue</span></summary>
+          <p id="collector-failure" class="config-card-body failure" hidden></p>
+        </details>
+      </div>
+    </section>

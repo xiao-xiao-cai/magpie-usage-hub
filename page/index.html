@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en" data-locale-pending>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Magpie Usage Hub</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="shared.css">
+  <link rel="stylesheet" href="configuration.css">
+  <script defer src="_magpie/bridge.js"></script>
+  <script defer src="messages.js"></script>
+  <script defer src="i18n.js"></script>
+  <script defer src="options.js"></script>
+  <script defer src="entry.js"></script>
+</head>
+<body><main class="workspace config-workspace" aria-label="Magpie Usage Hub">
+  <p id="loading-message" class="feedback" role="status" data-t="Loading plugin settings…">Loading plugin settings…</p>
+  <a class="quiet" href="settings.html" id="settings-link" hidden data-t="Hub settings">Hub settings</a>
+  <section id="role-panel" class="role-selection" hidden aria-labelledby="role-title">
+    <form id="role-form" class="role-card">
+      <h1 id="role-title" class="group-label" tabindex="-1" data-t="Choose a role for this device">Choose a role for this device</h1>
+      <div class="panel list-panel role-options" role="group" aria-labelledby="role-title">
+        <label class="role-option">
+          <input type="radio" name="device-role" value="center" aria-labelledby="center-role-name" aria-describedby="center-role-description" required>
+          <span>
+            <span id="center-role-name" class="role-name" data-t="Hub">Hub</span>
+            <small id="center-role-description" data-t="Receive reports from sources and view each device&#x27;s usage.">Receive reports from sources and view each device&#x27;s usage.</small>
+          </span>
+        </label>
+        <label class="role-option">
+          <input type="radio" name="device-role" value="source" aria-labelledby="source-role-name" aria-describedby="source-role-description" required>
+          <span>
+            <span id="source-role-name" class="role-name" data-t="Source">Source</span>
+            <small id="source-role-description" data-t="Read local Magpie usage and report it to the hub.">Read local Magpie usage and report it to the hub.</small>
+          </span>
+        </label>
+      </div>
+      <div class="config-actions">
+        <a class="quiet" href="index.html" id="cancel-role" hidden data-t="Cancel">Cancel</a>
+        <button type="submit" class="primary" id="continue-role" disabled data-t="Continue">Continue</button>
+      </div>
+      <p id="role-feedback" class="feedback" role="status" hidden></p>
+    </form>
+  </section>
+  <section id="source-panel" class="config-group" hidden aria-labelledby="source-title">
+    <header class="config-group-head">
+      <h1 class="group-label" id="source-title" tabindex="-1" data-t="Source setup">Source setup</h1>
+      <a href="?role=choose" id="source-role-link" class="quiet" data-t="Back to role selection">Back to role selection</a>
+    </header>
+    <section class="config-group" id="source-report-group" aria-labelledby="source-report-title" hidden>
+      <header class="config-group-head">
+        <h2 class="group-label" id="source-report-title" data-t="Reporting status">Reporting status</h2>
+        <button id="refresh-source-config" class="refresh-icon" type="button" aria-label="Refresh reporting status" title="Refresh reporting status" data-t-aria-label="Refresh reporting status" data-t-title="Refresh reporting status">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+        </button>
+      </header>
+      <div class="panel config-card">
+        <dl class="config-rows">
+          <div class="config-row"><dt data-t="Receiving hub">Receiving hub</dt><dd><code id="source-report-address">—</code></dd></div>
+          <div class="config-row"><dt data-t="Current status">Current status</dt><dd><span id="source-report-state" class="status-text" role="status" data-t="Loading…">Loading…</span></dd></div>
+          <div class="config-row"><dt data-t="Last checked">Last checked</dt><dd id="source-report-attempt">—</dd></div>
+          <div class="config-row"><dt data-t="Last caught up">Last caught up</dt><dd id="source-report-synced">—</dd></div>
+        </dl>
+        <p id="source-report-hint" class="config-card-body feedback" role="status" hidden></p>
+        <p id="source-report-cleanup" class="config-card-body feedback" role="status" hidden></p>
+      </div>
+    </section>
+    <section class="config-group" aria-labelledby="source-enrollment-title">
+      <header class="config-group-head" id="source-enrollment-heading" hidden>
+        <h2 id="source-enrollment-title" class="group-label" data-t="Enrollment setup">Enrollment setup</h2>
+      </header>
+      <form id="source-form" class="panel config-card">
+        <div id="source-enrollment-row" class="form-field config-row" hidden>
+          <div><label for="enrollment-code" data-t="Enrollment code">Enrollment code</label><small id="enrollment-help" data-t="Copy an enrollment code from Sources on the hub. Codes are valid for 10 minutes.">Copy an enrollment code from Sources on the hub. Codes are valid for 10 minutes.</small></div>
+          <input id="enrollment-code" type="password" aria-describedby="enrollment-help" maxlength="1024" placeholder="Paste the enrollment code from the hub" autocomplete="off" spellcheck="false" required data-t-placeholder="Paste the enrollment code from the hub">
+        </div>
+        <dl id="source-preview" class="config-rows" hidden>
+          <div class="config-row"><dt data-t="Will connect to">Will connect to</dt><dd><code id="source-preview-address" role="status">—</code></dd></div>
+        </dl>
+        <div id="source-enrollment-actions" class="config-card-body config-actions config-actions-end" hidden>
+          <button id="save-source" class="primary" type="submit" disabled data-t="Save and connect">Save and connect</button>
+        </div>
+        <p id="source-feedback" class="config-card-body feedback" role="status" hidden></p>
+      </form>
+    </section>
+  </section>
+  <dialog id="switch-confirm" class="panel" aria-labelledby="switch-title" aria-describedby="switch-description">
+    <h2 id="switch-title" data-t="Switch to source">Switch to source</h2>
+    <p id="switch-description">
+      <span data-t="After switching, this device will stop receiving reports.">After switching, this device will stop receiving reports.</span>
+      <span id="switch-ledger-present" hidden data-t="The hub ledger is kept for 7 days and can be restored by switching back. The ledger and sync progress are deleted after that.">The hub ledger is kept for 7 days and can be restored by switching back. The ledger and sync progress are deleted after that.</span>
+      <span id="switch-ledger-unknown" hidden data-t="Could not check the hub ledger. If one exists, it will be kept for 7 days after switching and then deleted.">Could not check the hub ledger. If one exists, it will be kept for 7 days after switching and then deleted.</span>
+    </p>
+    <form method="dialog" class="config-actions">
+      <button class="quiet" type="button" value="cancel" autofocus data-t="Cancel">Cancel</button><button class="danger-fill" type="button" value="confirm" data-t="Switch to source">Switch to source</button>
+    </form>
+  </dialog>
+</main></body>
+</html>

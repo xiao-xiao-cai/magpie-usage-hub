@@ -1,0 +1,279 @@
+<!doctype html>
+<html lang="en" data-locale-pending>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="usage-query-token" content="__USAGE_QUERY_TOKEN__">
+  <title data-t="Usage dashboard · Magpie Usage Hub">Magpie Usage Hub</title>
+  <link rel="stylesheet" href="../theme.css">
+  <link rel="stylesheet" href="../shared.css">
+  <link rel="stylesheet" href="dashboard.css">
+  <script defer src="../options.js"></script>
+  <script defer src="../messages.js"></script>
+  <script defer src="../i18n.js"></script>
+  <script defer src="../host.js"></script>
+  <script defer src="format.js"></script>
+  <script defer src="dashboard.js"></script>
+  <script defer src="../segmented.js"></script>
+</head>
+<body>
+  <!-- Icons from Magpie (Copyright (c) 2026 yetone) and LobeHub Icons (Copyright (c) 2023 LobeHub).
+       MIT License. Permission is hereby granted, free of charge, to any person obtaining a copy
+       of this software and associated documentation files (the "Software"), to deal in the Software
+       without restriction, including without limitation the rights to use, copy, modify, merge,
+       publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to
+       whom the Software is furnished to do so, subject to the following conditions:
+       The above copyright notice and this permission notice shall be included in all copies or
+       substantial portions of the Software. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+       ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+       FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+       HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
+       TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+       DEALINGS IN THE SOFTWARE. -->
+  <svg class="symbol-library" aria-hidden="true"><defs>
+    <symbol id="icon-claudecode-color" viewBox="0 0 24 24"><path clip-rule="evenodd" d="M20.998 10.949H24v3.102h-3v3.028h-1.487V20H18v-2.921h-1.487V20H15v-2.921H9V20H7.488v-2.921H6V20H4.487v-2.921H3V14.05H0V10.95h3V5h17.998v5.949zM6 10.949h1.488V8.102H6v2.847zm10.51 0H18V8.102h-1.49v2.847z" fill="#D97757" fill-rule="evenodd"/></symbol>
+    <symbol id="icon-generic" viewBox="0 0 16 16"><path d="M8 2.2 13.2 5.1v5.8L8 13.8 2.8 10.9V5.1Z M8 8v5.8 M2.8 5.1 8 8l5.2-2.9" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="1.4"/></symbol>
+    <symbol id="icon-codex-color" viewBox="0 0 24 24"><path d="M19.503 0H4.496A4.496 4.496 0 000 4.496v15.007A4.496 4.496 0 004.496 24h15.007A4.496 4.496 0 0024 19.503V4.496A4.496 4.496 0 0019.503 0z" fill="#fff"></path><path d="M9.064 3.344a4.578 4.578 0 012.285-.312c1 .115 1.891.54 2.673 1.275.01.01.024.017.037.021a.09.09 0 00.043 0 4.55 4.55 0 013.046.275l.047.022.116.057a4.581 4.581 0 012.188 2.399c.209.51.313 1.041.315 1.595a4.24 4.24 0 01-.134 1.223.123.123 0 00.03.115c.594.607.988 1.33 1.183 2.17.289 1.425-.007 2.71-.887 3.854l-.136.166a4.548 4.548 0 01-2.201 1.388.123.123 0 00-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838-1.187-.006-2.239-.44-3.157-1.302a.107.107 0 00-.105-.024c-.388.125-.78.143-1.204.138a4.441 4.441 0 01-1.945-.466 4.544 4.544 0 01-1.61-1.335c-.152-.202-.303-.392-.414-.617a5.81 5.81 0 01-.37-.961 4.582 4.582 0 01-.014-2.298.124.124 0 00.006-.056.085.085 0 00-.027-.048 4.467 4.467 0 01-1.034-1.651 3.896 3.896 0 01-.251-1.192 5.189 5.189 0 01.141-1.6c.337-1.112.982-1.985 1.933-2.618.212-.141.413-.251.601-.33.215-.089.43-.164.646-.227a.098.098 0 00.065-.066 4.51 4.51 0 01.829-1.615 4.535 4.535 0 011.837-1.388zm3.482 10.565a.637.637 0 000 1.272h3.636a.637.637 0 100-1.272h-3.636zM8.462 9.23a.637.637 0 00-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 101.095.649l1.454-2.455a.636.636 0 00.005-.64L8.462 9.23z" fill="url(#lobe-icons-codex-_R_0_)"></path><defs><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-codex-_R_0_" x1="12" x2="12" y1="3" y2="21"><stop stop-color="#B1A7FF"></stop><stop offset=".5" stop-color="#7A9DFF"></stop><stop offset="1" stop-color="#3941FF"></stop></linearGradient></defs></symbol>
+    <symbol id="icon-claude-color" viewBox="0 0 24 24"><path d="M4.709 15.955l4.72-2.647.08-.23-.08-.128H9.2l-.79-.048-2.698-.073-2.339-.097-2.266-.122-.571-.121L0 11.784l.055-.352.48-.321.686.06 1.52.103 2.278.158 1.652.097 2.449.255h.389l.055-.157-.134-.098-.103-.097-2.358-1.596-2.552-1.688-1.336-.972-.724-.491-.364-.462-.158-1.008.656-.722.881.06.225.061.893.686 1.908 1.476 2.491 1.833.365.304.145-.103.019-.073-.164-.274-1.355-2.446-1.446-2.49-.644-1.032-.17-.619a2.97 2.97 0 01-.104-.729L6.283.134 6.696 0l.996.134.42.364.62 1.414 1.002 2.229 1.555 3.03.456.898.243.832.091.255h.158V9.01l.128-1.706.237-2.095.23-2.695.08-.76.376-.91.747-.492.584.28.48.685-.067.444-.286 1.851-.559 2.903-.364 1.942h.212l.243-.242.985-1.306 1.652-2.064.73-.82.85-.904.547-.431h1.033l.76 1.129-.34 1.166-1.064 1.347-.881 1.142-1.264 1.7-.79 1.36.073.11.188-.02 2.856-.606 1.543-.28 1.841-.315.833.388.091.395-.328.807-1.969.486-2.309.462-3.439.813-.042.03.049.061 1.549.146.662.036h1.622l3.02.225.79.522.474.638-.079.485-1.215.62-1.64-.389-3.829-.91-1.312-.329h-.182v.11l1.093 1.068 2.006 1.81 2.509 2.33.127.578-.322.455-.34-.049-2.205-1.657-.851-.747-1.926-1.62h-.128v.17l.444.649 2.345 3.521.122 1.08-.17.353-.608.213-.668-.122-1.374-1.925-1.415-2.167-1.143-1.943-.14.08-.674 7.254-.316.37-.729.28-.607-.461-.322-.747.322-1.476.389-1.924.315-1.53.286-1.9.17-.632-.012-.042-.14.018-1.434 1.967-2.18 2.945-1.726 1.845-.414.164-.717-.37.067-.662.401-.589 2.388-3.036 1.44-1.882.93-1.086-.006-.158h-.055L4.132 18.56l-1.13.146-.487-.456.061-.746.231-.243 1.908-1.312-.006.006z" fill="#D97757" fill-rule="nonzero"></path></symbol>
+    <symbol id="icon-deepseek-color" viewBox="0 0 24 24"><path d="M23.748 4.482c-.254-.124-.364.113-.512.234-.051.039-.094.09-.137.136-.372.397-.806.657-1.373.626-.829-.046-1.537.214-2.163.848-.133-.782-.575-1.248-1.247-1.548-.352-.156-.708-.311-.955-.65-.172-.241-.219-.51-.305-.774-.055-.16-.11-.323-.293-.35-.2-.031-.278.136-.356.276-.313.572-.434 1.202-.422 1.84.027 1.436.633 2.58 1.838 3.393.137.093.172.187.129.323-.082.28-.18.552-.266.833-.055.179-.137.217-.329.14a5.526 5.526 0 01-1.736-1.18c-.857-.828-1.631-1.742-2.597-2.458a11.365 11.365 0 00-.689-.471c-.985-.957.13-1.743.388-1.836.27-.098.093-.432-.779-.428-.872.004-1.67.295-2.687.684a3.055 3.055 0 01-.465.137 9.597 9.597 0 00-2.883-.102c-1.885.21-3.39 1.102-4.497 2.623C.082 8.606-.231 10.684.152 12.85c.403 2.284 1.569 4.175 3.36 5.653 1.858 1.533 3.997 2.284 6.438 2.14 1.482-.085 3.133-.284 4.994-1.86.47.234.962.327 1.78.397.63.059 1.236-.03 1.705-.128.735-.156.684-.837.419-.961-2.155-1.004-1.682-.595-2.113-.926 1.096-1.296 2.746-2.642 3.392-7.003.05-.347.007-.565 0-.845-.004-.17.035-.237.23-.256a4.173 4.173 0 001.545-.475c1.396-.763 1.96-2.015 2.093-3.517.02-.23-.004-.467-.247-.588zM11.581 18c-2.089-1.642-3.102-2.183-3.52-2.16-.392.024-.321.471-.235.763.09.288.207.486.371.739.114.167.192.416-.113.603-.673.416-1.842-.14-1.897-.167-1.361-.802-2.5-1.86-3.301-3.307-.774-1.393-1.224-2.887-1.298-4.482-.02-.386.093-.522.477-.592a4.696 4.696 0 011.529-.039c2.132.312 3.946 1.265 5.468 2.774.868.86 1.525 1.887 2.202 2.891.72 1.066 1.494 2.082 2.48 2.914.348.292.625.514.891.677-.802.09-2.14.11-3.054-.614zm1-6.44a.306.306 0 01.415-.287.302.302 0 01.2.288.306.306 0 01-.31.307.303.303 0 01-.304-.308zm3.11 1.596c-.2.081-.399.151-.59.16a1.245 1.245 0 01-.798-.254c-.274-.23-.47-.358-.552-.758a1.73 1.73 0 01.016-.588c.07-.327-.008-.537-.239-.727-.187-.156-.426-.199-.688-.199a.559.559 0 01-.254-.078c-.11-.054-.2-.19-.114-.358.028-.054.16-.186.192-.21.356-.202.767-.136 1.146.016.352.144.618.408 1.001.782.391.451.462.576.685.914.176.265.336.537.445.848.067.195-.019.354-.25.452z" fill="#4D6BFE"></path></symbol>
+    <symbol id="icon-gemini-color" viewBox="0 0 24 24"><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="#3186FF"></path><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#lobe-icons-gemini-0-_R_0_)"></path><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#lobe-icons-gemini-1-_R_0_)"></path><path d="M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z" fill="url(#lobe-icons-gemini-2-_R_0_)"></path><defs><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-gemini-0-_R_0_" x1="7" x2="11" y1="15.5" y2="12"><stop stop-color="#08B962"></stop><stop offset="1" stop-color="#08B962" stop-opacity="0"></stop></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-gemini-1-_R_0_" x1="8" x2="11.5" y1="5.5" y2="11"><stop stop-color="#F94543"></stop><stop offset="1" stop-color="#F94543" stop-opacity="0"></stop></linearGradient><linearGradient gradientUnits="userSpaceOnUse" id="lobe-icons-gemini-2-_R_0_" x1="3.5" x2="17.5" y1="13.5" y2="12"><stop stop-color="#FABC12"></stop><stop offset=".46" stop-color="#FABC12" stop-opacity="0"></stop></linearGradient></defs></symbol>
+    <symbol id="icon-openai" viewBox="0 0 24 24"><path d="M9.205 8.658v-2.26c0-.19.072-.333.238-.428l4.543-2.616c.619-.357 1.356-.523 2.117-.523 2.854 0 4.662 2.212 4.662 4.566 0 .167 0 .357-.024.547l-4.71-2.759a.797.797 0 00-.856 0l-5.97 3.473zm10.609 8.8V12.06c0-.333-.143-.57-.429-.737l-5.97-3.473 1.95-1.118a.433.433 0 01.476 0l4.543 2.617c1.309.76 2.189 2.378 2.189 3.948 0 1.808-1.07 3.473-2.76 4.163zM7.802 12.703l-1.95-1.142c-.167-.095-.239-.238-.239-.428V5.899c0-2.545 1.95-4.472 4.591-4.472 1 0 1.927.333 2.712.928L8.23 5.067c-.285.166-.428.404-.428.737v6.898zM12 15.128l-2.795-1.57v-3.33L12 8.658l2.795 1.57v3.33L12 15.128zm1.796 7.23c-1 0-1.927-.332-2.712-.927l4.686-2.712c.285-.166.428-.404.428-.737v-6.898l1.974 1.142c.167.095.238.238.238.428v5.233c0 2.545-1.974 4.472-4.614 4.472zm-5.637-5.303l-4.544-2.617c-1.308-.761-2.188-2.378-2.188-3.948A4.482 4.482 0 014.21 6.327v5.423c0 .333.143.571.428.738l5.947 3.449-1.95 1.118a.432.432 0 01-.476 0zm-.262 3.9c-2.688 0-4.662-2.021-4.662-4.519 0-.19.024-.38.047-.57l4.686 2.71c.286.167.571.167.856 0l5.97-3.448v2.26c0 .19-.07.333-.237.428l-4.543 2.616c-.619.357-1.356.523-2.117.523zm5.899 2.83a5.947 5.947 0 005.827-4.756C22.287 18.339 24 15.84 24 13.296c0-1.665-.713-3.282-1.998-4.448.119-.5.19-.999.19-1.498 0-3.401-2.759-5.947-5.946-5.947-.642 0-1.26.095-1.88.31A5.962 5.962 0 0010.205 0a5.947 5.947 0 00-5.827 4.757C1.713 5.447 0 7.945 0 10.49c0 1.666.713 3.283 1.998 4.448-.119.5-.19 1-.19 1.499 0 3.401 2.759 5.946 5.946 5.946.642 0 1.26-.095 1.88-.309a5.96 5.96 0 004.162 1.713z"></path></symbol>
+    <symbol id="icon-magpie" viewBox="0 0 44 44"><path fill-rule="evenodd" d="M1.5 5.5C1.3 5.7 1.2 6.5 1.2 6.9C1.2 6.9 1.2 7 1.2 7.1C1.1 7.4 1.3 8 1.4 8.3C1.4 8.4 1.5 8.5 1.5 8.7C1.5 8.9 1.7 9 1.8 9.3C2.2 9.9 2.2 10 2.3 10.1C2.4 10.2 2.5 10.3 2.6 10.5C2.8 10.8 3 11.1 3.2 11.3C3.3 11.3 3.4 11.6 3.6 11.8C3.8 12 4.1 12.4 4.2 12.5C4.7 13 5.2 13.7 5.4 13.9C6 14.5 6.5 15.1 6.7 15.3C6.7 15.4 6.9 15.5 6.9 15.7C7.3 15.9 7.7 16.5 7.9 16.8C7.9 16.8 8 16.9 8 16.9C8.1 16.9 8.2 17.2 8.2 17.3C8.2 17.3 8.1 17.2 8.1 17.1C7.9 16.9 7.9 16.9 7.6 16.6C7.5 16.5 7.4 16.5 7.4 16.3C7.2 16.2 6.7 15.7 6.3 15.2C6.1 15.1 6 14.9 6 14.9C5.9 14.8 5.7 14.7 5.7 14.6C5.6 14.5 5.4 14.3 5.3 14.2C5.1 14.1 4.9 13.8 4.7 13.5C4.5 13.3 4.2 13.1 4.1 12.9C4.1 12.9 3.8 12.7 3.8 12.5C3.5 12.3 3 11.8 2.8 11.4C1.8 10.5 0.9 9.6 0.7 9.6C0.6 9.7 0.6 9.8 0.5 10C0.5 10.1 0.6 10.2 0.5 10.3C0.5 10.4 0.6 10.5 0.6 10.6C0.5 10.7 0.5 10.9 0.6 11C0.5 11.1 0.6 11.4 0.6 11.5C0.9 12.9 1.3 13.8 2.8 14.9C2.9 15.1 3.3 15.3 3.4 15.4C3.4 15.5 3.6 15.6 3.7 15.7C4.2 16 6.4 17.8 7 18.4C7.4 18.8 7.4 18.8 7.5 18.9C7.6 19 7.7 19 7.7 19.1C7.7 19.2 7.8 19.2 7.9 19.2C7.9 19.3 8.1 19.4 8.1 19.5C8.2 19.6 8.2 19.7 8.3 19.7C8.3 19.7 8.3 19.7 8.2 19.7C8.2 19.6 8.1 19.6 8 19.6C7.9 19.5 7.9 19.4 7.8 19.4C7.7 19.3 7.6 19.2 7.6 19.2C7.6 19.1 7.5 19 7.3 18.9C7.2 18.9 6.9 18.6 6.7 18.4C6.1 17.8 4.5 16.6 3.5 16C3.4 15.8 3 15.6 2.9 15.5C2.6 15.3 1.5 14.6 0.9 14.3C0.7 14.1 0.6 14.1 0.6 14.2C0.5 14.5 0.8 15.9 0.9 16.1C0.9 16.2 1 16.2 0.9 16.3C1.2 16.8 1.9 17.6 2.7 18.3C2.8 18.5 4 19.2 4.7 19.5C6.2 20.5 6.6 20.7 7.4 21.5C8.2 22.2 8.7 22.7 9.3 23.6C9.5 24.1 9.9 24.4 10.3 25.3C10.4 25.5 10.5 25.8 10.5 25.8C10.7 25.8 10.8 25.7 11 25.4C11.6 25 11.9 24.6 12.3 24.3C12.8 24 13 23.8 13 23.7C13.1 23.7 13.1 23.8 13 24C12 24.8 11 26 10.2 26.9C10.1 27.1 9.9 27.5 9.7 27.7C9.5 27.8 9.4 28 9.4 28C9.4 28 9.3 28.3 9.1 28.5C8.6 29.2 7.7 30.8 7.7 30.9C7.7 31 7.8 31 8.3 30.8C9 30.4 9.5 30.2 10.4 30C11.7 29.6 12.5 29.6 11.6 30C10.5 30.2 9.7 30.6 9.2 31.2C8.8 31.7 8.8 31.7 9.3 31.7C10.1 31.8 10.9 31.9 11.6 32.2C12.8 32.7 13.5 33.1 15.5 34.8C16.4 35.5 17.3 36.2 17.8 36.4C17.9 36.5 18.1 36.7 18.2 36.8C19.1 37.3 21.2 38.1 22.3 38.3C22.4 38.3 22.7 38.3 22.8 38.3C22.8 38.5 23 38.5 23 38.5C23.1 38.5 23.2 38.5 23.3 38.5C23.6 38.6 25.9 38.6 26.1 38.5C26.2 38.5 26.3 38.5 26.4 38.5C26.5 38.5 26.6 38.5 26.7 38.3C26.7 38.3 27 38.3 27.1 38.3C28.3 38.1 30.2 37.3 31.4 36.7C31.5 36.7 31.7 36.4 31.8 36.4C32.2 36.2 33.2 35.4 33.4 35.2C34.2 34.5 35.5 33 35.8 32.6C35.8 32.5 36 32.2 36.1 32C36.4 31.8 36.6 31.4 36.6 31.2C36.7 31.1 36.8 30.9 36.9 30.8C37.2 30.4 37.5 29.6 37.7 29.2C37.7 29.1 37.8 28.7 37.9 28.7C38.1 28.5 38.4 27.1 38.5 26.8C39 25.2 39.1 23.7 39 22.4C39 22.2 38.9 21.9 38.9 21.8C38.9 21.7 38.9 21.6 38.9 21.4C38.6 20.5 38.5 19.9 38.2 19C37.9 18.5 37.5 17.5 37.3 17.2C37 16.8 36.8 15.8 36.8 15.2C36.8 13.8 37.7 12.7 39.6 12.2C40.1 12.1 41.3 11.8 42.1 11.7C43.5 11.5 43.5 11.5 43.4 11.3C42.9 10.7 40.9 9.9 39.2 9.7C37.9 9.5 38.1 9.5 37.6 9C37 8.6 36.4 8 36 7.9C36 7.8 35.8 7.8 35.7 7.7C35.1 7.3 34.2 7 33.1 6.9C32.6 6.7 31.6 6.9 31 7C29.6 7.3 28.3 8 27.3 9.2C26.7 9.8 26.2 10.8 25.7 11.7C25.5 12.1 24.8 13.4 24.7 13.7C24.6 13.9 24.5 14.1 24.1 14.7C23.5 15.7 22.1 16.9 20.6 17.8C20.5 18 20.3 18.2 20.1 18.3C19.7 18.5 19.4 18.8 19.1 19C18.9 19.1 18.7 19.3 18.5 19.4C18 19.8 17.2 20.3 17 20.5C16.9 20.5 16.8 20.6 16.7 20.7C16.3 20.8 16.1 20.9 16 20.9C15.5 20.8 14.9 20.5 14.2 20.2C13.7 19.8 12.7 18.9 12.4 18.6C12.3 18.5 12.2 18.4 12.1 18.2C11.9 18 11.2 17.1 11 16.6C10.9 16.5 10.8 16.4 10.7 16.3C10.7 16.2 10.6 16.1 10.6 15.9C10.5 15.9 10.4 15.7 10.4 15.6C10.3 15.5 10.2 15.2 10.1 15C10 14.8 9.8 14.4 9.7 14.2C9.6 14 9.5 13.7 9.4 13.6C9.4 13.4 9.3 13.2 9.2 13C9.2 12.8 9 12.6 9 12.5C8.9 12.3 8.7 12.1 8.7 12C8.7 12 8.5 11.7 8.5 11.7C8.3 11.2 8.2 10.9 7.5 10C6.4 8.3 4.2 6.4 2.7 5.8C2 5.5 1.6 5.4 1.5 5.5ZM28.4 16.7C29.2 16.9 29.7 17.2 29.9 17.7C30.1 18.2 30 18.9 29.6 19.4C29.2 19.9 28.2 20.9 27.6 21.2C26.8 21.7 25.3 22.4 24.2 22.7C23.9 22.8 23.6 22.9 23.5 22.9C22.8 23.2 20.7 23.7 19.6 24C19 24.2 18.4 24.3 18.1 24.4C17.9 24.4 16.1 24.9 15.3 25.1C14.6 25.2 14.7 25.1 15.7 23.6C16.4 22.7 18.5 20.6 19.4 19.9C20.8 18.8 21.4 18.4 23.2 17.6C23.8 17.4 25.6 16.8 25.9 16.8C25.9 16.8 26.3 16.8 26.6 16.7C26.8 16.7 28.2 16.7 28.4 16.7ZM30.4 20.2C30.5 20.3 30.6 20.6 30.6 20.7C31.7 23.1 33.4 24.6 35.6 25.3C36.1 25.5 36.7 25.7 37.2 25.8C37.7 25.8 37.8 25.9 37.8 26.1C37.7 26.2 37.7 26.3 37.7 26.5C37.7 26.6 37.7 26.8 37.6 27C37.4 28.5 36.8 29.9 36.1 31C36.1 31.2 35.9 31.4 35.9 31.6C35.7 31.9 35.2 32.6 34.7 33.3C32.6 35.6 29.7 37.3 26.6 37.8C26.5 37.8 26.3 37.9 26.2 37.9C25.8 37.9 23.7 37.9 23.3 37.9C23.2 37.9 23 37.8 22.9 37.8C21.1 37.6 19.3 36.8 18 35.7C17.7 35.4 17 34.7 16.8 34.5C16.3 33.8 16.1 33 16.3 32.5C16.5 31.8 16.8 31.6 17.9 31.1C19.1 30.5 19.4 30.4 20.2 30C21.4 29.4 23.2 28.4 23.9 27.9C23.9 27.8 24.2 27.7 24.5 27.6C26.3 26.3 28 24.6 28.9 22.9C29.5 22.2 29.7 21.6 29.9 20.7C30.1 20 30.2 19.9 30.4 20.2Z"/></symbol>
+  </defs></svg>
+  <main class="workspace dashboard" aria-label="Usage dashboard" data-t-aria-label="Usage dashboard">
+    <div class="page-toolbar dashboard-toolbar" role="group" aria-label="Dashboard toolbar" data-t-aria-label="Dashboard toolbar">
+      <div class="segmented" role="group" aria-label="View" data-t-aria-label="View">
+        <button id="view-overview" type="button" aria-pressed="true" data-t="Overview">Overview</button>
+        <button id="view-details" type="button" aria-pressed="false" data-t="Sessions">Sessions</button>
+      </div>
+      <div class="segmented" role="group" aria-label="Reporting period" data-t-aria-label="Reporting period">
+        <button id="period-today" type="button" aria-pressed="false" data-t="Today">Today</button>
+        <button id="period-7d" type="button" aria-pressed="true" data-t="Last 7 days">Last 7 days</button>
+        <button id="period-30d" type="button" aria-pressed="false" data-t="Last 30 days">Last 30 days</button>
+        <button id="period-custom" type="button" aria-pressed="false" aria-haspopup="dialog" aria-expanded="false" aria-controls="custom-range">
+          <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M3 4.5h10v8.5H3zM3 7h10M5.5 3v3M10.5 3v3"/></svg>
+          <span id="custom-period-label" data-t="Custom">Custom</span>
+        </button>
+        <div id="custom-range" class="popover range-popover" role="dialog" aria-label="Select reporting dates" aria-describedby="range-hint" hidden data-t-aria-label="Select reporting dates">
+          <p id="range-hint" role="status" data-t="Pick the first day, then the last">Pick the first day, then the last</p>
+          <div class="range-times range-hours" role="group" aria-label="Recent hours" data-t-aria-label="Recent hours">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/></svg>
+            <input id="recent-hours" type="text" inputmode="numeric" enterkeyhint="go" maxlength="3" placeholder="24" autocomplete="off" aria-labelledby="recent-hours-label">
+            <label id="recent-hours-label" for="recent-hours" data-t="Hours back">Hours back</label>
+            <button id="apply-hours" class="range-apply" type="button" aria-label="Apply hours" hidden data-t-aria-label="Apply hours" data-t="Apply">Apply</button>
+          </div>
+          <div class="range-shortcuts" role="group" aria-label="Date shortcuts" data-t-aria-label="Date shortcuts">
+            <button id="range-yesterday" type="button" data-t="Yesterday">Yesterday</button>
+            <button id="range-this-month" type="button" data-t="This month">This month</button>
+            <button id="range-last-month" type="button" data-t="Previous month">Previous month</button>
+            <button id="range-90d" type="button" data-t="90 days">90 days</button>
+          </div>
+          <div class="range-month-nav">
+            <button id="range-prev" type="button" aria-label="Previous month" data-t-aria-label="Previous month"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 4 6 8l4 4"/></svg></button>
+            <span id="range-month" aria-live="polite"></span>
+            <button id="range-next" type="button" aria-label="Next month" data-t-aria-label="Next month"><svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m6 4 4 4-4 4"/></svg></button>
+          </div>
+          <div class="range-weekdays" aria-hidden="true"><span data-t="Mon">Mon</span><span data-t="Tue">Tue</span><span data-t="Wed">Wed</span><span data-t="Thu">Thu</span><span data-t="Fri">Fri</span><span data-t="Sat">Sat</span><span data-t="Sun">Sun</span></div>
+          <div id="range-days" class="range-days" role="group" aria-label="Date" data-t-aria-label="Date"></div>
+          <div class="range-times" role="group" aria-label="Start and end time" data-t-aria-label="Start and end time">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="5.5"/><path d="M8 5v3.2l2 1.3"/></svg>
+            <span id="range-from-time-label" class="sr-only" data-t="Start time">Start time</span>
+            <button id="range-from-time" class="picker" type="button" aria-labelledby="range-from-time-label range-from-time-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="range-from-time-value">00:00</span></button>
+            <span aria-hidden="true">–</span>
+            <span id="range-to-time-label" class="sr-only" data-t="End time">End time</span>
+            <button id="range-to-time" class="picker" type="button" aria-labelledby="range-to-time-label range-to-time-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="range-to-time-value">24:00</span></button>
+            <button id="apply-clock" class="range-apply" type="button" aria-label="Apply date and time range" hidden data-t-aria-label="Apply date and time range" data-t="Apply">Apply</button>
+          </div>
+          <p id="range-error" role="status"></p>
+        </div>
+      </div>
+      <div id="via-field" class="inline-field">
+        <div id="scope-label-group" class="scope-label-group">
+          <span id="via-label" data-t="Scope">Scope</span>
+          <button id="scope-help" class="quiet scope-help" type="button" aria-label="Usage scope help" data-t-aria-label="Usage scope help" aria-describedby="scope-tooltip" aria-controls="scope-tooltip" aria-expanded="false">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="5.6"/><path d="M8 7.6v3.1"/><circle cx="8" cy="5.5" r=".8" fill="currentColor" stroke="none"/></svg>
+          </button>
+          <div id="scope-tooltip" class="popover-tooltip scope-tooltip" role="tooltip" hidden>
+            <div class="scope-tooltip-copy">
+              <p><strong data-t="Gateway">Gateway</strong> <span data-t="Requests handled and recorded by the Magpie gateway.">Requests handled and recorded by the Magpie gateway.</span></p>
+              <p><strong data-t="Sessions">Sessions</strong> <span data-t="Usage read from an Agent's local session logs, for example when it calls a provider directly.">Usage read from an Agent's local session logs, for example when it calls a provider directly.</span></p>
+              <p><strong data-t="Third-party reports">Third-party reports</strong> <span data-t="Usage reported to Magpie by an external app after it calls a provider.">Usage reported to Magpie by an external app after it calls a provider.</span></p>
+              <p><strong data-t="All categories">All categories</strong> <span data-t="Combines all three categories. Multiple records for the same call can each count.">Combines all three categories. Multiple records for the same call can each count.</span></p>
+            </div>
+          </div>
+        </div>
+        <button id="via" class="picker quiet" type="button" aria-labelledby="via-label via-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="via-value" data-t="Gateway">Gateway</span></button>
+      </div>
+      <div class="dashboard-actions">
+        <button id="refresh" class="refresh-icon" type="button" aria-label="Refresh usage" title="Refresh usage" data-t-aria-label="Refresh usage" data-t-title="Refresh usage">
+          <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
+        </button>
+        <div id="billing" class="billing" hidden><span data-t="Estimated priced cost">Estimated priced cost</span><strong id="billed"></strong><span id="unpriced" hidden></span></div>
+        <a id="settings" class="quiet" href="../configuration/#view=sources" data-t="Configuration">Configuration</a>
+      </div>
+    </div>
+    <div class="feedback"><span id="notice" class="status-text" role="status" data-tone="pending" data-t="Loading usage…">Loading usage…</span><button id="retry" class="quiet" type="button" hidden data-t="Try again">Try again</button><button id="reload" class="quiet" type="button" hidden data-t="Reload page">Reload page</button></div>
+    <div id="loading" class="panel loading-stats" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    <div id="results" aria-busy="true" hidden>
+      <div class="scope-bar">
+        <div class="inline-field"><span id="source-label" class="sr-only" data-t="Source">Source</span><button id="source" class="picker quiet" type="button" aria-labelledby="source-label source-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="source-value" data-t="All sources">All sources</span></button></div>
+        <div id="session-agent-field" class="inline-field" hidden><span id="session-agent-label" class="sr-only" data-t="Agent">Agent</span><button id="session-agent" class="picker quiet" type="button" aria-labelledby="session-agent-label session-agent-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="session-agent-value" data-t="All agents">All agents</span></button></div>
+        <div id="model-field" class="inline-field" hidden><span id="model-label" data-t="Model">Model</span><button id="model" class="picker quiet" type="button" aria-labelledby="model-label model-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="model-value" data-t="All models">All models</span></button></div>
+        <div class="scope-time muted"><span id="range-label"></span><span><span data-t="Updated">Updated</span> <time id="read-at"></time></span></div>
+      </div>
+      <div id="overview">
+        <div id="usage-empty" class="panel empty-state" hidden><strong id="usage-empty-title"></strong><p id="usage-empty-hint"></p></div>
+        <div class="panel kpis" role="group" aria-label="Usage metrics" data-t-aria-label="Usage metrics">
+          <section class="kpi"><strong id="kpi-tokens">—</strong><h2 data-t="Token">Token</h2><small id="token-note"></small></section>
+          <section class="kpi"><strong id="kpi-cache">—</strong><h2 data-t="Cache read">Cache read</h2><small id="cache-note"></small></section>
+          <section class="kpi"><strong id="kpi-reasoning">—</strong><h2 data-t="Reasoning tokens">Reasoning tokens</h2><small data-t="Included in output tokens">Included in output tokens</small></section>
+          <section class="kpi"><strong id="kpi-calls">—</strong><h2 data-t="Metered requests">Metered requests</h2><small id="calls-note"></small></section>
+        </div>
+        <section class="panel trend-panel" aria-labelledby="trend-heading">
+          <div class="toolbar panel-header"><div class="panel-title"><h2 id="trend-heading" class="section-heading" data-t="Usage trend">Usage trend</h2><small id="grain" class="muted" role="status"></small></div>
+            <div class="trend-controls">
+              <div class="inline-field"><span id="bucket-label" data-t="Granularity">Granularity</span><button id="bucket" class="picker" type="button" aria-labelledby="bucket-label bucket-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="bucket-value" data-t="Auto">Auto</span></button></div>
+              <div class="segmented" role="group" aria-label="Usage metrics" data-t-aria-label="Usage metrics"><button id="metric-tokens" type="button" aria-pressed="true" data-t="Token">Token</button><button id="metric-calls" type="button" aria-pressed="false" data-t="Count">Count</button><button id="metric-cost" type="button" aria-pressed="false" data-t="Cost">Cost</button></div>
+              <div class="segmented" role="group" aria-label="Chart type" data-t-aria-label="Chart type"><button id="chart-bars" type="button" aria-pressed="true" data-t="Bar chart">Bar chart</button><button id="chart-line" type="button" aria-pressed="false" data-t="Line chart">Line chart</button></div>
+            </div>
+          </div>
+          <div id="trend-empty" class="empty-state" hidden><strong id="trend-empty-title"></strong><p id="trend-empty-hint"></p></div>
+          <div id="chart" data-chart="bars" hidden>
+            <p id="chart-peak" class="chart-peak" aria-hidden="true"></p>
+            <div class="plot-frame"><div id="y-axis" class="y-axis" aria-hidden="true"></div>
+              <div id="plot" role="slider" tabindex="0" aria-label="Usage trend period" aria-describedby="point-value chart-help" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1" data-t-aria-label="Usage trend period">
+              <div id="trend-bars" class="trend-bars" aria-hidden="true"></div>
+              <svg id="trend-svg" viewBox="0 0 1000 124" preserveAspectRatio="none" aria-hidden="true" hidden>
+                <path class="grid-lines" d="M0 4H1000 M0 62H1000 M0 120H1000"/>
+                <path id="trend-area"/><path id="trend-line" class="trend-line"/>
+              </svg><span id="point-guide" aria-hidden="true"></span></div>
+              <div id="x-axis" class="x-axis" aria-hidden="true"></div>
+            </div>
+            <div class="trend-inspection">
+              <div><p id="point-time"></p><p id="point-value" class="point-value"></p></div>
+              <button id="point-drill" class="quiet" type="button" hidden data-t="View this period">View this period</button>
+            </div>
+            <small id="chart-help" class="sr-only" data-t="Use the left and right arrows to view adjacent periods. Home and End jump to the first or last period.">Use the left and right arrows to view adjacent periods. Home and End jump to the first or last period.</small>
+          </div>
+        </section>
+        <section class="list-section" aria-labelledby="sources-heading">
+          <div class="toolbar list-heading"><h2 id="sources-heading" class="group-label"><button id="fold-sources" class="fold-button" type="button" aria-expanded="true" aria-controls="sources-body" data-t="Usage by source">Usage by source</button></h2><small id="source-metric" class="muted"></small><a id="register" class="quiet" href="../configuration/#view=sources&amp;add=" data-t="Add device">Add device</a></div>
+          <div id="sources-body"><ul id="summary-rows" class="source-cards" role="list" aria-labelledby="sources-heading"></ul></div>
+        </section>
+        <section id="agents-card" class="list-section" aria-labelledby="agents-heading" hidden>
+          <div class="toolbar list-heading"><h2 id="agents-heading" class="group-label"><button id="fold-agents" class="fold-button" type="button" aria-expanded="true" aria-controls="agents-body" data-t="Agent">Agent</button></h2><button id="sort-agents" class="quiet picker rank-sort" type="button" aria-labelledby="sort-agents-label sort-agents-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="sort-agents-label" class="sr-only" data-t="Sort agents">Sort agents</span><span id="sort-agents-value">Token</span></button></div>
+          <div id="agents-body" class="panel list-panel">
+            <ul id="agents-rows" class="usage-rows" role="list" aria-labelledby="agents-heading"></ul>
+          </div>
+        </section>
+        <section id="models-card" class="list-section" aria-labelledby="models-heading">
+          <div class="toolbar list-heading"><h2 id="models-heading" class="group-label"><button id="fold-models" class="fold-button" type="button" aria-expanded="true" aria-controls="models-body" data-t="Model">Model</button></h2><button id="sort-models" class="quiet picker rank-sort" type="button" aria-labelledby="sort-models-label sort-models-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="sort-models-label" class="sr-only" data-t="Sort models">Sort models</span><span id="sort-models-value">Token</span></button></div>
+          <div id="models-body" class="panel list-panel">
+            <div id="models-empty" class="empty-state" hidden><strong data-t="No model usage">No model usage</strong><p data-t="Try a wider time range or another source.">Try a wider time range or another source.</p></div>
+            <ul id="model-rows" class="usage-rows" role="list" aria-labelledby="models-heading"></ul>
+            <button id="models-more" class="quiet" type="button" aria-controls="model-rows" aria-expanded="false" hidden data-t="More models available">More models available</button>
+          </div>
+        </section>
+        <section id="providers-card" class="list-section" aria-labelledby="providers-heading" hidden>
+          <div class="toolbar list-heading"><h2 id="providers-heading" class="group-label"><button id="fold-providers" class="fold-button" type="button" aria-expanded="true" aria-controls="providers-body" data-t="Provider">Provider</button></h2><button id="sort-providers" class="quiet picker rank-sort" type="button" aria-labelledby="sort-providers-label sort-providers-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-options"><span id="sort-providers-label" class="sr-only" data-t="Sort providers">Sort providers</span><span id="sort-providers-value">Token</span></button></div>
+          <div id="providers-body" class="panel list-panel">
+            <ul id="providers-rows" class="usage-rows" role="list" aria-labelledby="providers-heading"></ul>
+          </div>
+        </section>
+        <section id="runtime-card" class="list-section" aria-labelledby="runtime-heading" hidden>
+          <div class="toolbar list-heading"><h2 id="runtime-heading" class="group-label"><button id="fold-runtime" class="fold-button" type="button" aria-expanded="true" aria-controls="runtime-body" data-t="Runtime overview">Runtime overview</button></h2></div>
+          <div id="runtime-body" class="panel list-panel">
+            <ul id="runtime-rows" class="usage-rows" role="list" aria-labelledby="runtime-heading"></ul>
+          </div>
+        </section>
+        <section class="panel heatmap-card" aria-labelledby="heatmap-heading">
+          <div class="toolbar heatmap-heading">
+            <h2 id="heatmap-heading" class="section-heading" data-t="By hour">By hour</h2>
+            <span id="heatmap-zone" class="muted"></span>
+            <div class="segmented" role="group" aria-label="Heatmap metric" data-t-aria-label="Heatmap metric">
+              <button id="heatmap-tokens" type="button" aria-pressed="true" data-t="Token">Token</button>
+              <button id="heatmap-calls" type="button" aria-pressed="false" data-t="Count">Count</button>
+            </div>
+          </div>
+          <div id="heatmap-empty" class="empty-state" hidden></div>
+          <div id="heatmap-body" hidden>
+            <table class="heatmap-grid" aria-label="Usage by hour of week" aria-describedby="heatmap-help" data-t-aria-label="Usage by hour of week">
+              <tbody id="heatmap-rows"></tbody>
+              <tfoot><tr id="heatmap-hours"><td></td></tr></tfoot>
+            </table>
+            <small id="heatmap-help" class="sr-only" data-t="Use the arrow keys to view adjacent periods. Home and End jump to the first or last period of the week.">Use the arrow keys to view adjacent periods. Home and End jump to the first or last period of the week.</small>
+            <div class="heatmap-footer">
+              <p id="heatmap-point"></p>
+              <span class="heatmap-legend" aria-hidden="true"><span data-t="Less">Less</span> <i data-level="0"></i><i data-level="1"></i><i data-level="2"></i><i data-level="3"></i><i data-level="4"></i> <span data-t="More">More</span></span>
+            </div>
+          </div>
+        </section>
+      </div>
+      <section id="rows-section" class="list-section" aria-label="Sessions" data-t-aria-label="Sessions" hidden>
+        <div class="feedback"><span id="rows-notice" class="status-text" role="status"></span><button id="rows-retry" type="button" hidden data-t="Try again">Try again</button><button id="rows-reload" type="button" hidden data-t="Reload page">Reload page</button></div>
+        <div id="session-summary" hidden>
+          <div class="panel kpis" role="group" aria-label="Session metrics" data-t-aria-label="Session metrics">
+            <section class="kpi"><strong id="session-count">—</strong><h2 data-t="Session count">Session count</h2><small id="session-count-note"></small></section>
+            <section class="kpi"><strong id="session-tokens">—</strong><h2 data-t="Token">Token</h2><small id="session-token-note"></small></section>
+            <section class="kpi"><strong id="session-calls">—</strong><h2 data-t="Metered requests">Metered requests</h2><small id="session-call-note"></small></section>
+            <section class="kpi"><strong id="session-cost">—</strong><h2 data-t="Priced cost">Priced cost</h2><small id="session-cost-note"></small></section>
+          </div>
+          <p class="muted session-note" data-t="Totals cover entire sessions that overlap the selected range.">Totals cover entire sessions that overlap the selected range.</p>
+          <section id="session-trend" class="panel trend-panel" aria-labelledby="session-trend-heading">
+            <div class="panel-title panel-header session-trend-header">
+              <h2 id="session-trend-heading" class="section-heading" data-t="Session trend">Session trend</h2><small id="session-grain" class="muted"></small>
+              <div class="segmented" role="group" aria-label="Usage metrics" data-t-aria-label="Usage metrics">
+                <button id="session-metric-tokens" type="button" aria-pressed="true" data-t="Token">Token</button>
+                <button id="session-metric-output" type="button" aria-pressed="false" data-t="Output tokens">Output tokens</button>
+                <button id="session-metric-calls" type="button" aria-pressed="false" data-t="Requests">Requests</button>
+                <button id="session-metric-count" type="button" aria-pressed="false" data-t="Sessions">Sessions</button>
+                <button id="session-metric-cost" type="button" aria-pressed="false" data-t="Cost">Cost</button>
+              </div>
+            </div>
+            <p id="session-trend-note" class="muted session-note"></p>
+            <p id="session-trend-empty" class="session-note muted" hidden></p>
+            <div id="session-chart" hidden>
+              <p id="session-peak" class="chart-peak" aria-hidden="true"></p>
+              <div class="plot-frame">
+                <div id="session-plot" role="slider" tabindex="0" aria-labelledby="session-trend-heading" aria-describedby="session-point-value chart-help" aria-valuemin="1" aria-valuemax="1" aria-valuenow="1">
+                  <div id="session-bars" class="trend-bars" aria-hidden="true"></div><span id="session-guide" aria-hidden="true"></span>
+                </div>
+                <div id="session-x-axis" class="x-axis" aria-hidden="true"></div>
+              </div>
+              <div class="trend-inspection"><div><p id="session-point-time"></p><p id="session-point-value" class="point-value"></p></div></div>
+            </div>
+          </section>
+          <div id="session-rankings" class="session-rankings">
+            <section class="panel session-card" aria-labelledby="session-agents-heading">
+              <div class="toolbar panel-header"><h2 id="session-agents-heading" class="section-heading" data-t="Sessions by agent">Sessions by agent</h2></div>
+              <ul id="session-agent-rows" role="list"></ul>
+            </section>
+            <section class="panel session-card" aria-labelledby="session-top-heading">
+              <div class="toolbar panel-header"><h2 id="session-top-heading" class="section-heading" data-t="Top sessions">Top sessions</h2>
+                <div class="segmented" role="group" aria-label="Sort sessions" data-t-aria-label="Sort sessions"><button id="session-top-tokens" type="button" aria-pressed="true" data-t="Token">Token</button><button id="session-top-cost" type="button" aria-pressed="false" data-t="Cost">Cost</button></div>
+              </div>
+              <p id="session-top-empty" class="session-note muted" hidden data-t="No priced cost">No priced cost</p>
+              <ul id="session-top-rows" role="list"></ul>
+            </section>
+          </div>
+        </div>
+        <div class="toolbar list-heading"><h2 id="rows-heading" class="group-label"><button id="fold-rows" class="fold-button" type="button" aria-expanded="true" aria-controls="rows-body" data-t="Recent sessions">Recent sessions</button></h2></div>
+        <div id="rows-body">
+          <div id="rows-table" class="panel list-panel" hidden><ul id="detail-rows" role="list" aria-labelledby="rows-heading"></ul></div>
+          <div id="row-pages" class="row-pages" aria-label="Session summary pagination" hidden data-t-aria-label="Session summary pagination"><button id="previous-rows" type="button" data-t="Previous page">Previous page</button><span id="current-page"></span><button id="next-rows" type="button" data-t="Next page">Next page</button></div>
+        </div>
+      </section>
+    </div>
+  </main>
+  <div id="filter-menu" class="popover picker-menu" hidden>
+    <div class="picker-search" id="filter-search" hidden>
+      <label id="filter-search-label" for="filter-query"></label>
+      <input id="filter-query" type="search" autocomplete="off" spellcheck="false" aria-controls="filter-options" placeholder="Search…" data-t-placeholder="Search…">
+    </div>
+    <div id="filter-options" class="picker-options" role="listbox" tabindex="-1"></div>
+    <p id="filter-empty" class="picker-empty" role="status" data-t="No match" hidden>No match</p>
+  </div>
+  <div id="exact-tooltip" class="popover-tooltip" aria-hidden="true" hidden></div>
+</body>
+</html>
