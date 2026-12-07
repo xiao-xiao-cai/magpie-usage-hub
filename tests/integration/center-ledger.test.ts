@@ -1,6 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { expect, test } from 'bun:test'
-import { mkdtemp, realpath, rm } from 'node:fs/promises'
+import { chmod, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createCenterLedger, type CenterLedger, openCenterLedger } from '../../src/center/ledger.ts'
@@ -130,6 +130,7 @@ test('opens only an existing current ledger and leaves a development-era file un
     const old = new Database(path, { create: true })
     old.exec(`PRAGMA user_version = 3; CREATE TABLE old_data (value TEXT); INSERT INTO old_data VALUES ('keep');`)
     old.close()
+    await chmod(path, 0o600)
     const before = await Bun.file(path).arrayBuffer()
     expect(() => openCenterLedger(path)).toThrow('ledger_version_unsupported')
     expect(await Bun.file(path).arrayBuffer()).toEqual(before)
