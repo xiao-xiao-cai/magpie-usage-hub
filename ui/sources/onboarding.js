@@ -13,9 +13,19 @@ const usageHubSources = (() => {
     ['creation_confirmation_busy', 'Try creating the database again shortly.'],
     ['ledger_initialization_incomplete', 'An incompletely initialized ledger was found. Check the hub state directory.'],
     ['ledger_timezone_mismatch', 'Restore the reporting time zone used when the database was created.'],
+    ['ledger_version_unsupported', 'The hub database is unavailable. Keep the existing data and check the plugin version and state directory permissions.'],
+    ['ledger_invalid', 'The hub database is unavailable. Keep the existing data and check the plugin version and state directory permissions.'],
+    ['ledger_file_unprotected', 'The hub database is unavailable. Keep the existing data and check the plugin version and state directory permissions.'],
+    ['state_directory_unprotected', 'Keep the existing settings and data. Check the plugin state directory and its permissions.'],
+    ['source_update_required', 'The reporting protocol is incompatible. Keep the existing settings and update Usage Hub on the source device.'],
+    ['center_update_required', 'The reporting protocol is incompatible. Keep the existing settings and update Usage Hub on the hub.'],
     ['source_rebuild_not_required', 'The source\'s rebuild state has changed. Refresh and review it.'],
     ['source_save_failed', 'Could not save the source settings. You can try again.'],
     ['source_management_unavailable', 'Source management is unavailable. Try again shortly.'],
+  ])
+  const upgradeLabels = new Map([
+    ['source_update_required', 'Source plugin update required'],
+    ['center_update_required', 'Hub plugin update required'],
   ])
 
   function formatTime(value) {
@@ -30,6 +40,8 @@ const usageHubSources = (() => {
 
   function sourceStatus(source) {
     if (!source.enabled || source.phase === 'paused') return { text: t('Paused') }
+    const upgrade = upgradeLabels.get(source.reportingIssue)
+    if (upgrade) return { text: t(upgrade), tone: 'error', hint: t(failures.get(source.reportingIssue)) }
     if (source.phase === 'recovery_required') return { text: t('Waiting for rebuild confirmation'), tone: 'pending' }
     if (source.phase === 'pending_approval') return { text: t('Waiting for enrollment approval'), tone: 'pending' }
     if (source.phase === 'awaiting_contact') return { text: t('Waiting for the source to connect'), tone: 'pending' }
@@ -92,6 +104,8 @@ const usageHubSources = (() => {
 
   function facts(source) {
     const entries = [[t('Status'), syncIndicator(source)]]
+    const { hint } = sourceStatus(source)
+    if (hint) entries.push([t('Details'), hint])
     if (source.transport === 'push') entries.push([t('Reporting credentials'), source.credentialConfigured ? t('Configured') : t('Not configured')])
     entries.push([t('Last contact'), formatTime(source.lastSeenAt) || t('None yet')],
       [t('Last ledger write'), formatTime(source.lastPageAt) || t('None yet')], [t('Last caught up'), formatTime(source.lastSyncedAt) || t('None yet')],

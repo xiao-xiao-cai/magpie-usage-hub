@@ -93,7 +93,7 @@ test('loopback status reports the unconfigured state and rejects foreign origins
     expect(styles.status).toBe(200)
     expect(styles.headers.get('content-type')).toContain('text/css')
     expect(await styles.text()).toBe(await Bun.file(new URL('../../page/shared.css', import.meta.url)).text())
-    for (const path of ['dashboard/', 'api/usage', 'api/usage/rows', 'api/usage-display', 'api/sources', 'push/center.sqlite']) {
+    for (const path of ['dashboard/', 'api/usage', 'api/usage/sessions', 'api/usage/hours', 'api/usage/heatmap', 'api/usage-display', 'api/sources', 'push/center.sqlite']) {
       expect((await fetch(new URL(path, server.url))).status).toBe(404)
     }
   } finally {
@@ -124,13 +124,14 @@ test('the center dashboard serves relative assets and read-only usage on loopbac
     expect(csp).toContain("default-src 'none'")
     expect(csp).toContain("connect-src 'self'")
     const html = await page.text()
-    expect(html).toMatch(/href="\.\.\/theme\.css"[\s\S]+href="\.\.\/shared\.css"[\s\S]+href="dashboard\.css"/)
-    expect(html).toMatch(/src="format\.js"[\s\S]+src="dashboard\.js"/)
-    for (const [asset, mime] of [['../theme.css', 'text/css'], ['../shared.css', 'text/css'], ['dashboard.css', 'text/css'], ['format.js', 'text/javascript'], ['dashboard.js', 'text/javascript']]) {
+    const assets = [...html.matchAll(/<(?:link|script)\b[^>]*\b(?:src|href)="([^"]+)"/gu)].map(match => match[1])
+    expect(assets).toEqual(['../theme.css', '../shared.css', 'dashboard.css', '../options.js', '../messages.js', '../i18n.js', '../host.js',
+      'format.js', 'controls.js', 'charts.js', 'overview.js', 'requests.js', 'sessions.js', 'context.js', 'dashboard.js', '../segmented.js'])
+    for (const asset of assets) {
       const response = await read(new URL(asset, dashboard))
       expect(response.status).toBe(200)
-      expect(response.headers.get('content-type')).toContain(mime)
-      await response.text()
+      expect(response.headers.get('content-type')).toContain(asset.endsWith('.css') ? 'text/css' : 'text/javascript')
+      expect(await response.text()).not.toBeEmpty()
     }
 
     const token = /name="usage-query-token" content="([a-f0-9]{64})"/.exec(html)?.[1]
@@ -139,19 +140,26 @@ test('the center dashboard serves relative assets and read-only usage on loopbac
     const authorized = { Origin: 'null', 'X-Magpie-Usage-Query': token }
     const api = new URL('../api/usage?period=7d', dashboard)
     const details = new URL('../api/usage/sessions?period=7d', dashboard)
+    const hours = new URL('../api/usage/hours?period=7d', dashboard)
+    const heatmap = new URL('../api/usage/heatmap', dashboard)
     const display = new URL('../api/usage-display', dashboard)
-    for (const endpoint of [api, details, display]) {
+    for (const endpoint of [api, details, hours, heatmap, display]) {
       const preflight = await fetch(endpoint, { method: 'OPTIONS', headers: { Origin: 'null' } })
       expect(preflight.status).toBe(204)
       expect(preflight.headers.get('access-control-allow-headers')).toBe('X-Magpie-Usage-Query')
       expect((await read(endpoint, { headers: { Origin: 'null' } })).status).toBe(403)
       expect((await read(endpoint, { headers: { 'X-Magpie-Usage-Admin': token } })).status).toBe(403)
+      expect((await read(endpoint, { headers: { 'X-Magpie-Usage-Query': '0'.repeat(64) } })).status).toBe(403)
+      const forbiddenMethod = await read(endpoint, { method: 'POST', headers: authorized })
+      expect(forbiddenMethod.status).toBe(405)
     }
     const response = await read(api, { headers: authorized })
     expect(response.status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect(await response.json()).toEqual({ period: '7d' })
     expect((await read(details, { headers: authorized })).status).toBe(200)
+    expect(await (await read(hours, { headers: authorized })).json()).toEqual({ period: '7d' })
+    expect(await (await read(heatmap, { headers: authorized })).json()).toEqual({ period: null })
     expect(await (await read(display, { headers: authorized })).json()).toEqual({ chineseUnits: false })
     await Bun.write(settingsPath, JSON.stringify({ chineseUnits: true, unrelated: 'fixture private setting' }))
     expect(await (await read(display, { headers: authorized })).json()).toEqual({ chineseUnits: true })
@@ -169,7 +177,7 @@ test('the center dashboard serves relative assets and read-only usage on loopbac
     const unavailable = await read(new URL('../api/usage?period=fail', dashboard), { headers: authorized })
     expect(unavailable.status).toBe(503)
     expect(await unavailable.json()).toEqual({ error: { code: 'dashboard_unavailable' } })
-    expect(queried).toEqual(['/api/usage:7d', '/api/usage/sessions:7d', '/api/usage:fail'])
+    expect(queried).toEqual(['/api/usage:7d', '/api/usage/sessions:7d', '/api/usage/hours:7d', '/api/usage/heatmap:null', '/api/usage:fail'])
   } finally {
     await server.stop(true)
     await unlink(settingsPath).catch(() => {})
@@ -229,6 +237,11 @@ test('source enrollment accepts a POST only from a page holding its enrollment t
   const diagnostics = createDiagnostics(revision, 'source')
   const server = serveDiagnostics(diagnostics, 0, undefined, undefined, directory)
   try {
+    for (const path of ['dashboard/', 'dashboard/dashboard.js', 'dashboard/format.js', 'dashboard/controls.js', 'dashboard/charts.js',
+      'dashboard/overview.js', 'dashboard/requests.js', 'dashboard/sessions.js', 'dashboard/context.js', 'dashboard/dashboard.css',
+      'api/usage', 'api/usage/sessions', 'api/usage/hours', 'api/usage/heatmap', 'api/usage-display']) {
+      expect((await fetch(new URL(path, server.url))).status).toBe(404)
+    }
     const page = await fetch(new URL('?view=source', server.url))
     const markup = await page.text()
     expect(markup.indexOf('src="i18n.js"')).toBeGreaterThan(markup.indexOf('src="messages.js"'))
@@ -238,6 +251,16 @@ test('source enrollment accepts a POST only from a page holding its enrollment t
     }
     const token = /name="usage-enrollment-token" content="([a-f0-9]{64})"/.exec(markup)?.[1]
     if (!token) throw new Error('missing fixture enrollment token')
+    const desktop = await fetch(new URL('?view=source-desktop', server.url))
+    const desktopMarkup = await desktop.text()
+    expect(desktopMarkup).toContain('data-source-service data-source-desktop')
+    expect(desktopMarkup).toContain(`name="usage-enrollment-token" content="${token}"`)
+    expect(desktopMarkup.indexOf('src="host.js"')).toBeGreaterThan(desktopMarkup.indexOf('src="options.js"'))
+    const policy = desktop.headers.get('Content-Security-Policy')
+    expect(policy).toContain(`connect-src http://127.0.0.1:${server.port}`)
+    expect(policy).toContain('sandbox allow-scripts')
+    expect(policy).toContain('frame-ancestors http://wails.localhost wails://localhost')
+    expect(page.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'self'")
     const url = new URL('api/source-enrollment', server.url)
     const allowed = { Origin: 'null', 'X-Magpie-Usage-Enrollment': token, 'Content-Type': 'application/json' }
     const post = (headers: HeadersInit) => fetch(url, { method: 'POST', headers, body: '{"code":"invalid"}' })
@@ -337,7 +360,7 @@ test('page keys survive Bun replacement under the same Magpie host and are scope
       try {
         const page = await (await fetch(new URL('dashboard/', service.url))).text()
         expect(page).toContain(`name="usage-query-token" content="${pid === 41001 ? query : otherQuery}"`)
-        for (const path of ['api/usage', 'api/usage/sessions', 'api/usage-display']) {
+        for (const path of ['api/usage', 'api/usage/sessions', 'api/usage/hours', 'api/usage/heatmap', 'api/usage-display']) {
           const call = (token: string) => fetch(new URL(path, service.url), { headers: { 'X-Magpie-Usage-Query': token } })
           expect((await call(query)).status).toBe(pid === 41001 ? 200 : 403)
           expect((await call(first)).status).toBe(403)

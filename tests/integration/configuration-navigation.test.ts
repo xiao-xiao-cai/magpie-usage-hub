@@ -31,7 +31,10 @@ class DocumentState extends EventTarget {
   }
 }
 
-function harness(hash = '', search = '?back=%3Fview%3Ddetails%26period%3D30d') {
+const back = '?view=requests&period=30d&metric=speed&split=device&sourceId=local'
+const backQuery = String(new URLSearchParams({ back }))
+
+function harness(hash = '', search = `?${backQuery}`) {
   const document = new DocumentState()
   const location = {
     href: `http://127.0.0.1:3493/configuration/${search}${hash}`,
@@ -56,7 +59,7 @@ function harness(hash = '', search = '?back=%3Fview%3Ddetails%26period%3D30d') {
   const window = Object.assign(new EventTarget(), {
     location,
     history: { replaceState(_state: unknown, _title: string, value: string) { location.hash = value } },
-    usageHubHost: { backSearch: () => '?view=details&period=30d' },
+    usageHubHost: { backSearch: () => back },
   })
   let currentView = ''
   const entered: string[] = []
@@ -93,7 +96,7 @@ test('switches configuration panels and browser history without document navigat
   expect(ui.currentView).toBe('sources')
   expect(ui.left).toEqual(['sources', 'settings', 'status'])
   expect(ui.location.assigned).toEqual([])
-  expect(ui.dashboard.href).toBe('http://127.0.0.1:3493/?back=%3Fview%3Ddetails%26period%3D30d')
+  expect(ui.dashboard.href).toBe(`http://127.0.0.1:3493/?${backQuery}`)
   expect(ui.links.find(link => link.dataset.configView === 'sources')?.attributes.get('aria-current')).toBe('page')
 })
 
@@ -122,5 +125,5 @@ test('reopens sources with a new document and a normalized return location', () 
   const extra = harness(`${fragment}&unknown=fixture`, '?back=fixture&extra=fixture')
   extra.navigation.reopenSources()
   expect(extra.location.reloaded).toBe(0)
-  expect(extra.location.assigned).toEqual([`http://127.0.0.1:3493/configuration/?back=%3Fview%3Ddetails%26period%3D30d${fragment}`])
+  expect(extra.location.assigned).toEqual([`http://127.0.0.1:3493/configuration/?${backQuery}${fragment}`])
 })

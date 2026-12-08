@@ -5,7 +5,11 @@
   let receivedTheme = false
   let receivedLanguage = false
   let receivedVisibility = false
-  const origin = new URL(location.href).origin
+  const desktopPage = document.body?.hasAttribute('data-source-desktop')
+  const desktopEntry = desktopPage && window.usageHubOptions.desktopEntryLink(new URLSearchParams(location.hash.slice(1)).get('entry'))
+  const desktopUrl = desktopEntry ? new URL(desktopEntry) : null
+  const origin = desktopPage ? desktopUrl?.origin : new URL(location.href).origin
+  const wails = desktopUrl?.protocol === 'wails:'
   const dashboard = location.pathname.endsWith('/dashboard/')
 
   function paint(theme) {
@@ -57,7 +61,7 @@
   }
 
   function call(method, params) {
-    if (window.parent === window) return Promise.reject(new Error('host_unavailable'))
+    if (window.parent === window || !origin) return Promise.reject(new Error('host_unavailable'))
     const id = ++sequence
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => { pending.delete(id); reject(new Error('host_timeout')) }, 10_000)
@@ -66,12 +70,13 @@
         if (message.error) reject(new Error('host_request_failed'))
         else resolve(message.result)
       })
-      window.parent.postMessage({ magpie: 1, id, method, params }, origin)
+      window.parent.postMessage({ magpie: 1, id, method, params }, wails ? '*' : origin)
     })
   }
 
   window.addEventListener('message', event => {
-    if (event.source !== window.parent || event.origin !== origin || event.data?.magpie !== 1) return
+    const fromHost = event.origin === origin || (wails && (event.origin === 'null' || event.origin === 'wails://localhost'))
+    if (event.source !== window.parent || !fromHost || event.data?.magpie !== 1) return
     const message = event.data
     if (message.event === 'theme') {
       receivedTheme = true

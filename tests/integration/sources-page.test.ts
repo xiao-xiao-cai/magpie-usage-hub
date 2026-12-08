@@ -14,7 +14,7 @@ const revisionTwo = '22222222-2222-4222-8222-222222222222'
 const revisionThree = '33333333-3333-4333-8333-333333333333'
 const source = { id: 'b49664b2-d102-4e01-93b0-a67d696bd618', name: '合成来源', enabled: true, transport: 'push',
   phase: 'backfill', hasMore: true, lastSeenAt: null, lastPageAt: null, lastSyncedAt: null, recoveryReason: null,
-  rebuildAllowed: true, gap: null, credentialConfigured: true, coverage: null,
+  rebuildAllowed: true, gap: null, credentialConfigured: true, coverage: null, reportingIssue: null,
 }
 const local = { ...source, id: 'local', name: '中心本机', credentialConfigured: false, transport: 'local' }
 
@@ -50,7 +50,7 @@ function harness(sources: object[] = [source], hash = '', mode = 'sources') {
   const requests: { path: string; init: RequestInit }[] = []
   const replies: (() => Promise<Response>)[] = []
   const location = new URL('https://magpie.example/plugin/_magpie/service/configuration/')
-  const back = '?period=30d&via=conversation'
+  const back = '?view=sessions&period=30d&agent=codex'
   location.searchParams.set('back', back)
   let sourceHash = hash
   function setSourceHash(fragment: string) {
@@ -295,6 +295,50 @@ describe('native source management page', () => {
     expect(ui.control('editor').hidden).toBe(true)
   })
 
+  test('shows each source upgrade requirement and resumes the normal status without changing its draft', async () => {
+    const time = new Date().toISOString()
+    const complete = { ...source, phase: 'sync', hasMore: false, lastSeenAt: time, lastSyncedAt: time, lastPageAt: time,
+      coverage: { count: 25, from: time, to: time } }
+    const sourceUpgrade = { ...complete, reportingIssue: 'source_update_required' }
+    const hubUpgrade = { ...complete, id: revisionThree, reportingIssue: 'center_update_required' }
+    const ui = harness([sourceUpgrade, hubUpgrade])
+    await Bun.sleep(0)
+    const listProgress = () => ui.control('sources-rows').children.map(row => row.children[1].children[0])
+    expect(listProgress().map(progress => progress.children[0].textContent)).toEqual(['来源插件需要升级', '中心插件需要升级'])
+    for (const progress of listProgress()) {
+      expect(progress.dataset.progress).toBe('error')
+      expect(progress.children[0].attributes.get('data-tone')).toBe('error')
+      expect(progress.children[1].attributes.get('aria-valuenow')).toBeUndefined()
+    }
+    ui.editFirst()
+    expect(facts(ui.control('source-facts'))['详细信息']).toContain('保留现有配置，升级来源设备')
+    expect(facts(ui.control('source-facts'))['上报凭据']).toBe('已配置')
+    ui.input('source-name', '保留修改')
+    ui.reply({ revision: revisionOne, sources: [complete, hubUpgrade] })
+    ui.poll()
+    await Bun.sleep(0)
+    expect(facts(ui.control('source-facts'))['状态']).toBe('已同步')
+    expect(facts(ui.control('source-facts'))['详细信息']).toBeUndefined()
+    expect(listProgress().map(progress => progress.dataset.progress)).toEqual(['done', 'error'])
+    expect(ui.control('source-name').value).toBe('保留修改')
+    expect(ui.control('save-source').disabled).toBe(false)
+    expect(ui.requests.map(request => request.init.method)).toEqual(['GET', 'GET'])
+  })
+
+  test('updates the database issue notice when the reporting listener is unchanged', async () => {
+    const ui = harness()
+    await Bun.sleep(0)
+    ui.reply({ revision: revisionOne, sources: [source], ledgerIssue: 'ledger_version_unsupported' })
+    ui.poll()
+    await Bun.sleep(0)
+    expect(ui.control('sources-notice').textContent).toContain('中心数据库不可用，请保留现有数据')
+    expect(ui.control('sources-notice').attributes.get('data-tone')).toBe('error')
+    ui.reply({ revision: revisionOne, sources: [source], ledgerIssue: null })
+    ui.poll()
+    await Bun.sleep(0)
+    expect(ui.control('sources-notice').textContent).toBe('')
+  })
+
   test('reopens an expired management session with the dashboard filters and no key in its URL', async () => {
     const ui = harness([], '#add')
     await Bun.sleep(0)
@@ -306,7 +350,7 @@ describe('native source management page', () => {
     ui.click('resume-management')
     const target = new URL(ui.navigations[0])
     expect(target.pathname).toBe('/plugin/_magpie/service/configuration/')
-    expect(target.searchParams.get('back')).toBe('?period=30d&via=conversation')
+    expect(target.searchParams.get('back')).toBe('?view=sessions&period=30d&agent=codex')
     expect(target.hash).toBe(`#view=sources&add=${String(ui.lastBody().id)}`)
     expect(target.href).not.toContain(adminToken)
   })
@@ -319,10 +363,16 @@ describe('native source management page', () => {
     expect(list.children).toHaveLength(1)
     expect(facts(list.children[0].children[1])['状态']).toContain('等待批准接入')
     expect(ui.control('source-diagnostics').hidden).toBe(false)
+    ui.reply({ revision: revisionOne, sources: [local, { ...source, reportingIssue: 'source_update_required' },
+      { ...source, id: revisionThree, reportingIssue: 'center_update_required' }] })
+    ui.click('refresh')
+    await Bun.sleep(0)
+    expect(list.children.map(item => item.children[0].children[1].textContent)).toEqual(['来源插件需要升级', '中心插件需要升级'])
+    expect(facts(list.children[1].children[1])['详细信息']).toContain('升级中心设备')
     ui.reply({ error: { code: 'source_save_failed' } }, 503)
     ui.click('refresh')
     await Bun.sleep(0)
-    expect(list.children).toHaveLength(1)
+    expect(list.children).toHaveLength(2)
     expect(ui.control('source-diagnostics-notice').textContent).toContain('上次读取')
     expect(ui.control('phase').textContent).toBe('后台已就绪')
     ui.leave()

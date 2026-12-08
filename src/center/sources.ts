@@ -1,11 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto'
-import { lstat, readdir, rename, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readPrivateOrigin } from '../options.ts'
 import { readStateJson, writeStateJson } from '../state/store.ts'
-import { readDigest, readRevision, readSourceId, readTimestamp } from '../sync/protocol.ts'
+import { readDigest, readRevision, readSourceId, readTimestamp, type ReportingIssue } from '../sync/protocol.ts'
 import { failure, isRecord, jsonReply, readJsonBody } from './http.ts'
-import { CenterFailure, createCenterLedger, openCenterLedger, type CenterLedger, type Registration } from './ledger.ts'
+import { CenterFailure, createCenterLedger, openCenterLedger, readSourceName as readName, type CenterLedger, type Registration } from './ledger.ts'
+import { removeSqliteRebuildTemps } from '../state/preview-rebuild.ts'
 
 const stateFile = 'center-state.json'
 const createWindowMs = 2 * 60_000
@@ -16,14 +16,7 @@ type State = { id: string; revision: string; initialized: boolean; registrations
 type Confirmation = { revision: string; target: string; expires: number; completed?: boolean }
 type Invitation = { nonce: string; expires: number }
 
-function readName(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-  const name = value.trim()
-  return name && [...name].length <= 80 && !/[\p{Cc}\p{Cf}]/u.test(name) ? name : null
-}
-
 function readState(value: unknown): State {
-  if (value === undefined) return { id: randomUUID(), revision: randomUUID(), initialized: false, registrations: [] }
   if (!isRecord(value) || !readRevision(value.id) || !readRevision(value.revision) || typeof value.initialized !== 'boolean'
     || !Array.isArray(value.registrations) || value.registrations.length > pendingLimit) throw new CenterFailure(503, 'state_invalid')
   const ids = new Set<string>()
@@ -40,29 +33,38 @@ function readState(value: unknown): State {
   return value as State
 }
 
+export async function readCenterState(directory: string): Promise<State | undefined> {
+  const value = await readStateJson(directory, stateFile)
+  return value === undefined ? undefined : readState(value)
+}
+
 export async function openCenterManagement(directory: string, ingestOrigin: URL | null, onLedger: (ledger: CenterLedger) => void,
   now = Date.now, timeZone = 'Asia/Shanghai') {
   const path = join(directory, 'center.sqlite')
-  let state = readState(await readStateJson(directory, stateFile))
+  const savedState = await readCenterState(directory)
   let ledger: CenterLedger | undefined
-  let ledgerIssue: string | null = state.initialized ? 'ledger_missing' : null
-  if (await lstat(path, { throwIfNoEntry: false })) {
-    try {
-      ledger = openCenterLedger(path, timeZone)
-      ledgerIssue = null
-    } catch (error) {
-      ledgerIssue = error instanceof CenterFailure ? error.code : 'ledger_invalid'
+  let ledgerIssue: string | null = null
+  try {
+    ledger = openCenterLedger(path, timeZone, savedState)
+  } catch (error) {
+    ledgerIssue = error instanceof CenterFailure ? error.code : 'ledger_invalid'
+    if (ledgerIssue === 'ledger_missing') {
+      try {
+        removeSqliteRebuildTemps(path)
+        ledgerIssue = savedState?.initialized ? 'ledger_missing' : null
+      } catch { ledgerIssue = 'ledger_file_unprotected' }
     }
   }
+  let state: State = savedState ?? { id: ledger?.centerId ?? randomUUID(), revision: randomUUID(), initialized: false, registrations: [] }
 
   async function saveState(next: State) {
     await writeStateJson(directory, stateFile, next)
     state = next
   }
 
-  if (ledger && (!state.initialized || state.registrations.length || state.id !== ledger.centerId)) {
+  if (ledger && (!state.initialized || state.registrations.length)) {
     try { await saveState({ id: ledger.centerId, initialized: true, revision: randomUUID(), registrations: [] }) }
-    catch (error) { ledger.db.close(); throw error }
+    catch (error) { ledger.db.close(true); throw error }
   } else if (!ledger && state.initialized && ledgerIssue === 'ledger_missing') {
     await saveState({ id: randomUUID(), initialized: false, revision: randomUUID(), registrations: [] })
   }
@@ -76,6 +78,8 @@ export async function openCenterManagement(directory: string, ingestOrigin: URL 
 
   const confirmations = new Map<string, Confirmation>()
   const invitations = new Map<string, Invitation>()
+  const reportingIssues = new Map<string, ReportingIssue>()
+  const getReportingIssue = (id: string) => reportingIssues.get(id) ?? null
   let receiverUnavailable = false
   const revision = () => ledger?.managementSnapshot().revision ?? state.revision
 
@@ -86,18 +90,25 @@ export async function openCenterManagement(directory: string, ingestOrigin: URL 
       accepting: ingestOrigin !== null,
       receiverStatus: ingestOrigin ? 'listening' : receiverUnavailable ? 'unavailable' : 'disabled',
       sources: ledger ? ledger.getSources().filter(source => !source.isLocal || source.enabled || source.activeGeneration !== null)
-        .map(({ activeGeneration, ...source }) => ({ ...source, ...ledger!.readSyncProgress(source.id) }))
-        : state.registrations.map(({ id, name, enabled, seenAt }) => ({ id, name, enabled, isLocal: false, transport: 'push',
-          phase: seenAt ? 'pending_approval' : 'awaiting_contact', lastSeenAt: seenAt, credentialConfigured: true })),
+        .map(({ activeGeneration, ...source }) => ({ ...source, ...ledger!.readSyncProgress(source.id),
+          reportingIssue: getReportingIssue(source.id) }))
+        : state.registrations.map(({ id, name, enabled, seenAt }) => {
+          const reportingIssue = getReportingIssue(id)
+          return { id, name, enabled, isLocal: false, transport: 'push',
+            phase: seenAt && !reportingIssue ? 'pending_approval' : 'awaiting_contact', lastSeenAt: seenAt,
+            credentialConfigured: true, reportingIssue }
+        }),
     }
   }
 
-  async function notePending(digest: string): Promise<never> {
+  async function notePending(digest: string, onAuthenticated?: (sourceId: string) => void): Promise<never> {
     return serial(async () => {
       if (ledger) throw new CenterFailure(409, 'checkpoint_conflict')
       const record = state.registrations.find(entry => entry.digest === digest)
       if (!record) throw new CenterFailure(401, 'report_key_invalid')
       if (!record.enabled) throw new CenterFailure(403, 'source_paused')
+      onAuthenticated?.(record.id)
+      verifyLedgerIssue()
       if (!record.seenAt) await saveState({ ...state, registrations: state.registrations.map(entry => entry.id === record.id
         ? { ...entry, seenAt: new Date().toISOString() } : entry) })
       throw new CenterFailure(409, 'source_pending_approval')
@@ -124,6 +135,7 @@ export async function openCenterManagement(directory: string, ingestOrigin: URL 
     const digest = readDigest(data.reportDigest)
     if (!id || !nonce || !digest) throw new CenterFailure(400, 'enrollment_invalid')
     return serial(async () => {
+      verifyLedgerIssue()
       const reject = () => new CenterFailure(401, 'enrollment_expired')
       if (data.centerId !== (ledger?.centerId ?? state.id)) throw reject()
       const source = ledger ? ledger.enrollmentState(id) : state.registrations.find(entry => entry.id === id)
@@ -147,30 +159,24 @@ export async function openCenterManagement(directory: string, ingestOrigin: URL 
   function verifyTarget(target: string) {
     if (target === 'local') return
     const pending = state.registrations.find(entry => entry.id === target)
-    if (!pending?.enabled || !pending.seenAt) throw new CenterFailure(409, 'source_not_waiting')
+    if (!pending?.enabled || !pending.seenAt || reportingIssues.has(target)) throw new CenterFailure(409, 'source_not_waiting')
+  }
+
+  function verifyLedgerIssue() {
+    if (ledgerIssue && ledgerIssue !== 'ledger_missing') throw new CenterFailure(409, ledgerIssue)
   }
 
   async function initialize(target: string) {
     verifyTarget(target)
-    if (ledgerIssue && ledgerIssue !== 'ledger_missing') throw new CenterFailure(409, ledgerIssue)
-    const temporary = join(directory, `.center.sqlite.${randomUUID()}.tmp`)
-    const initial = createCenterLedger(temporary, state.id, state.registrations, target === 'local', timeZone)
-    try { initial.db.exec('PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;') }
-    finally { initial.db.close() }
-    if (await lstat(path, { throwIfNoEntry: false })) throw new CenterFailure(409, 'ledger_already_exists')
-    await rename(temporary, path)
-    ledger = openCenterLedger(path, timeZone)
+    verifyLedgerIssue()
+    ledger = createCenterLedger(path, state.id, state.registrations, target === 'local', timeZone)
     ledgerIssue = null
     onLedger(ledger)
     await saveState({ ...state, registrations: [], initialized: true })
-    for (const name of await readdir(directory)) {
-      if (/^\.center\.sqlite\.[0-9a-f-]{36}\.tmp(?:-wal|-shm|-journal)?$/u.test(name)) {
-        await unlink(join(directory, name)).catch(() => {})
-      }
-    }
   }
 
   async function edit(body: Record<string, unknown>) {
+    verifyLedgerIssue()
     const { action } = body
     const id = readSourceId(body.id)
     if (action === 'confirm_create') {
@@ -258,6 +264,11 @@ export async function openCenterManagement(directory: string, ingestOrigin: URL 
   }
 
   return { manage, notePending, redeemInvitation, currentLedger: () => ledger, ledgerIssue: () => ledgerIssue,
+    getReportingIssue,
+    setReportingIssue(id: string, issue: ReportingIssue | null) {
+      if (issue === null) reportingIssues.delete(id)
+      else reportingIssues.set(id, issue)
+    },
     setReceiver(origin: URL | null, unavailable = false) {
       ingestOrigin = origin
       receiverUnavailable = unavailable

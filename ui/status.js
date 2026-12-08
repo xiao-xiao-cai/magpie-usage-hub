@@ -3,7 +3,7 @@ const { t, text: localText, date } = window.usageHubLocale
 const byId = id => document.getElementById(id)
 const config = window.usageHubConfig
 const host = window.usageHubHost
-const { facts, request: requestSources, sourceStatus, textElement } = usageHubSources
+const { facts, failureMessage, request: requestSources, sourceStatus, textElement } = usageHubSources
 const phases = new Map([
   ['starting', 'Starting'], ['disabled', 'Disabled'],
   ['waiting_lock', 'Waiting for the previous host to hand over'], ['retrying', 'Waiting to retry'], ['blocked', 'Blocked'], ['ready', 'Background worker ready'],
@@ -26,8 +26,16 @@ const failureText = new Map([
   ['center_owner_unavailable', 'Check that the loopback gateway belongs to this Magpie instance.'],
   ['center_owner_mismatch', 'Check that the loopback gateway belongs to this Magpie instance.'],
   ['state_directory_unavailable', 'Check the hub state volume and its write permissions.'],
+  ['state_directory_unprotected', 'Keep the existing settings and data. Check the plugin state directory and its permissions.'],
+  ['state_read_failed', 'Keep the existing settings and data. Check the plugin state directory and its permissions.'],
+  ['state_write_failed', 'Keep the existing settings and data. Check the plugin state directory and its permissions.'],
+  ['state_invalid', 'Keep the existing settings and data. Check the plugin state directory and its permissions.'],
   ['center_store_unavailable', 'Check the hub state volume and its write permissions.'],
   ['ledger_write_failed', 'The hub could not write to the database. Check its state volume and write permissions.'],
+  ['aggregate_unprotected', 'Keep the existing data and check the local summary database, plugin version, and state directory permissions.'],
+  ['aggregate_version_unsupported', 'Keep the existing data and check the local summary database, plugin version, and state directory permissions.'],
+  ['aggregate_invalid', 'Keep the existing data and check the local summary database, plugin version, and state directory permissions.'],
+  ['aggregate_rebuild_failed', 'Keep the existing data and check the local summary database, plugin version, and state directory permissions.'],
   ['timeout', 'The request timed out. Check the hub\'s local gateway.'],
   ['unavailable', 'The connection is unavailable. Check the hub\'s local gateway.'],
   ['incompatible_response', 'The hub received an unrecognized gateway response. Check the version and settings.'],
@@ -100,7 +108,8 @@ function showCollector(status) {
 function showFailure(id, failure, fallback) {
   byId(`${id}-label`).hidden = !failure
   byId(id).hidden = !failure
-  localText(byId(id), failure ? () => failureText.has(failure.code) ? t(failureText.get(failure.code)) : fallback() : '')
+  const key = failure && failureText.get(failure.code)
+  localText(byId(id), failure ? (key ? () => t(key) : failureMessage(failure.code) ?? fallback) : '')
 }
 
 function showTime(id, visible, value, empty) {

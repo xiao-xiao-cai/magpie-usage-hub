@@ -11,7 +11,7 @@ import { createIngest } from './ingest.ts'
 import { CenterFailure, type CenterLedger } from './ledger.ts'
 import { centerIngestOrigin, openCenterManagement } from './sources.ts'
 import { join } from 'node:path'
-import { openAggregate } from '../sync/aggregate.ts'
+import { openAggregate, type AggregateStore } from '../sync/aggregate.ts'
 
 function localReporting<T>(operation: () => T): T {
   try {
@@ -39,11 +39,12 @@ export async function startCenter(directory: string, options: CenterOptions, dia
       return
     }
     if (collectorTask) return
-    const aggregate = openAggregate(join(state, 'local-summary.sqlite'))
+    let aggregate: AggregateStore | undefined
     collector = new AbortController()
     const ownSignal = AbortSignal.any([signal, collector.signal])
     diagnostics.update({ collectorPhase: 'starting' })
-    collectorTask = runSynchronization({ ...options, sourceId, signal: ownSignal, aggregate }, async () => {
+    collectorTask = runSynchronization({ ...options, sourceId, signal: ownSignal,
+      aggregate: () => aggregate ??= openAggregate(join(state, 'local-summary.sqlite')) }, async () => {
       await checkGateway()
       return {
         checkpoint: () => localReporting(() => ledger.checkpoint(sourceId)),
@@ -51,7 +52,7 @@ export async function startCenter(directory: string, options: CenterOptions, dia
         recover: report => localReporting(() => ledger.recover(report)),
       }
     }, diagnostics).finally(() => {
-      aggregate.close()
+      aggregate?.close()
       collector = undefined
       collectorTask = undefined
       if (ownSignal.aborted && !signal.aborted && !closed) updateLocal(ledger)
@@ -59,8 +60,9 @@ export async function startCenter(directory: string, options: CenterOptions, dia
   }
 
   const management = await openCenterManagement(state, null, updateLocal, Date.now, options.timeZone)
-  const dashboard = createDashboard(management.currentLedger, options.timeZone)
-  const ingest = createIngest(management.currentLedger, management.notePending, management.redeemInvitation)
+  const dashboard = createDashboard(management.currentLedger, options.timeZone, Date.now, management.getReportingIssue)
+  const ingest = createIngest(management.currentLedger, management.notePending, management.redeemInvitation,
+    management.setReportingIssue)
   let receiver: ReturnType<typeof Bun.serve> | undefined
   let receiverRetry: ReturnType<typeof setTimeout> | undefined
   let receiverFailed = false

@@ -3,8 +3,9 @@ import { GatewayFailure, readNativeChanges, readRuntimeSnapshot } from '../gatew
 import { isRecord } from '../center/http.ts'
 import { logRuntime } from '../host.ts'
 import { StateError } from '../state/errors.ts'
-import { SummaryPageTooLarge, type AggregateStore } from './aggregate.ts'
-import { ReportingFailure, readCursorFailure, type Checkpoint, type PageReceipt, type PageSubmission, type RecoveryReason, type RecoveryReport } from './protocol.ts'
+import { AggregateFailure, SummaryPageTooLarge, type AggregateStore } from './aggregate.ts'
+import { isReportingIssue, ReportingFailure, readCursorFailure, type Checkpoint, type PageReceipt, type PageSubmission, type RecoveryReason, type RecoveryReport } from './protocol.ts'
+import { collectSessionActivity, readSessionActivity, type SessionActivitySnapshot } from './session-activity.ts'
 
 export type ReportingTarget = {
   checkpoint(): Checkpoint | Promise<Checkpoint>
@@ -12,7 +13,8 @@ export type ReportingTarget = {
   recover(report: RecoveryReport): Checkpoint | Promise<Checkpoint>
 }
 
-type SyncOptions = { gateway: URL; timeoutMs: number; sourceId: string; centerId?: string; signal?: AbortSignal; aggregate: AggregateStore }
+type SyncOptions = { gateway: URL; timeoutMs: number; sourceId: string; centerId?: string; signal?: AbortSignal;
+  aggregate: AggregateStore | (() => AggregateStore | Promise<AggregateStore>) }
 type Observe = (checkpoint: Checkpoint, committed: boolean) => void
 
 function verifySource(checkpoint: Checkpoint, sourceId: string, centerId?: string) {
@@ -25,12 +27,15 @@ export async function synchronizeRound(
   options: SyncOptions, target: ReportingTarget, observe: Observe,
 ): Promise<Checkpoint> {
   const until = performance.now() + 30_000
-  const { gateway, timeoutMs, signal, aggregate } = options
+  const { gateway, timeoutMs, signal } = options
   signal?.throwIfAborted()
   let checkpoint = await target.checkpoint()
   verifySource(checkpoint, options.sourceId, options.centerId)
   observe(checkpoint, false)
   if (checkpoint.phase === 'paused' || checkpoint.phase === 'recovery_required') return checkpoint
+  signal?.throwIfAborted()
+  const aggregate = typeof options.aggregate === 'function' ? await options.aggregate() : options.aggregate
+  signal?.throwIfAborted()
   const { centerId } = checkpoint
 
   async function recover(reason: RecoveryReason) {
@@ -52,9 +57,17 @@ export async function synchronizeRound(
         const payload = await readNativeChanges(gateway, checkpoint.cursor, timeoutMs, signal, limit)
         signal?.throwIfAborted()
         try {
-          const runtime = isRecord(payload) && payload.has_more === false ? await readRuntimeSnapshot(gateway, timeoutMs, signal) : null
+          const complete = isRecord(payload) && payload.has_more === false
+          const runtime = complete ? await readRuntimeSnapshot(gateway, timeoutMs, signal) : null
+          let activity: SessionActivitySnapshot | null | undefined
+          if (complete) {
+            try {
+              const sample = collectSessionActivity(signal)
+              activity = sample === null || sample === undefined ? sample : readSessionActivity(sample)
+            } catch { activity = null }
+          }
           signal?.throwIfAborted()
-          page = aggregate.prepare(checkpoint, payload, runtime)
+          page = aggregate.prepare(checkpoint, payload, runtime, activity)
         } catch (error) {
           if (!(error instanceof SummaryPageTooLarge) || limit === 1) throw error
         }
@@ -78,6 +91,7 @@ export async function synchronizeRound(
 
 const transient = new Set(['timeout', 'unavailable', 'rate_limited'])
 const steadyIntervalMs = 60_000
+const protocolRetryIntervalMs = 300_000
 
 export async function runSynchronization(
   options: SyncOptions, openTarget: () => Promise<ReportingTarget>, diagnostics: Diagnostics,
@@ -104,7 +118,7 @@ export async function runSynchronization(
       const failure = error instanceof GatewayFailure
         ? { stage: 'source' as const, code: error.code, httpStatus: error.httpStatus }
         : error instanceof ReportingFailure ? { stage: 'center' as const, code: error.code, httpStatus: error.httpStatus }
-          : { stage: 'state' as const, code: error instanceof StateError ? error.code : 'sync_failed' }
+          : { stage: 'state' as const, code: error instanceof StateError || error instanceof AggregateFailure ? error.code : 'sync_failed' }
       let phase: 'retrying' | 'blocked' = 'blocked'
       if (transient.has(failure.code)) {
         const backoff = 10_000 * 2 ** Math.min(consecutiveFailures, 5)
@@ -120,6 +134,8 @@ export async function runSynchronization(
       } else if (failure.code === 'source_paused') {
         diagnostics.update({ syncPhase: 'paused' })
         phase = 'retrying'
+      } else if (isReportingIssue(failure.code)) {
+        delay = protocolRetryIntervalMs
       }
       diagnostics.update({ collectorPhase: phase, collectorFailure: failure,
         collectorRetryAt: new Date(Date.now() + delay).toISOString() })

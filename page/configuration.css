@@ -65,9 +65,10 @@
 .config-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .config-actions-end { justify-content: flex-end; }
 .config-card-body.config-actions-end { padding-inline-end: 12px; }
+.notice { margin: 0; font-size: var(--text-control); color: var(--fg-2); overflow-wrap: anywhere; }
 
 #source-preview { border-block-start: 1px solid var(--line-2); }
-#source-panel .feedback { margin: 0; font-size: var(--text-secondary); overflow-wrap: anywhere; }
+#source-enrollment-actions { margin-block-start: var(--section-gap); }
 
 .config-workspace:has(> .role-selection:not([hidden])) {
   display: grid;

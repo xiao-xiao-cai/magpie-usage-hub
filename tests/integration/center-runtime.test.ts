@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
-import { lstat, mkdir, mkdtemp, realpath, rename, rm } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { lstat, mkdir, mkdtemp, open, realpath, rename, rm } from 'node:fs/promises'
 import { createServer, type AddressInfo } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -15,7 +16,7 @@ import { openReportingTarget } from '../../src/gateway/reporting.ts'
 import { tryAcquireRoleLock } from '../../src/state/lock.ts'
 import { applyLedgerRetention } from '../../src/state/retention.ts'
 import { readStateJson } from '../../src/state/store.ts'
-import { ingestPaths } from '../../src/sync/protocol.ts'
+import { ingestPaths, reportingProtocolHeaders } from '../../src/sync/protocol.ts'
 import { openAggregate } from '../../src/sync/aggregate.ts'
 import { synchronizeRound } from '../../src/sync/runner.ts'
 
@@ -47,9 +48,10 @@ test('source contacts center, confirms creation, pushes native history and resum
   await mkdir(state, { recursive: true, mode: 0o700 })
   const path = join(state, 'center.sqlite')
   const management = await openCenterManagement(state, new URL('http://192.168.0.100:3494/'), () => {})
-  const diagnostics = serveDiagnostics(createDiagnostics(id(), 'center'), 0, undefined, management.manage)
+  const adminToken = 'b'.repeat(64)
+  const diagnostics = serveDiagnostics(createDiagnostics(id(), 'center'), 0, undefined, management.manage, undefined, adminToken)
   const ingest = Bun.serve({ hostname: '127.0.0.1', port: 0,
-    fetch: createIngest(management.currentLedger, management.notePending, management.redeemInvitation) })
+    fetch: createIngest(management.currentLedger, management.notePending, management.redeemInvitation, management.setReportingIssue) })
   const aggregate = openAggregate(join(source, 'summary.sqlite'))
   let nativeReads: string[] = []
   const native = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
@@ -62,7 +64,8 @@ test('source contacts center, confirms creation, pushes native history and resum
     const last = cursor === 'live'
     const seq = start ? 1 : 2
     return Response.json({ rows: last ? [] : [{ id: `u_${String(seq).repeat(20)}`, seq, origin: 'gateway',
-      t: `2026-10-0${seq}T08:00:00Z`, model: 'synthetic', in: 3, out: 4, cache_read: 0, cache_write: 0, priced: false }], deleted: [],
+      t: `2026-10-0${seq}T08:00:00Z`, agent: 'codex', provider: 'fixture', model: 'gpt-5.2-codex', in: 3, out: 4,
+      cache_read: 0, cache_write: 0, priced: false, status: 200, ms: 0 }], deleted: [],
       next_cursor: start ? 'part-2' : 'live', has_more: start })
   } })
   try {
@@ -115,7 +118,15 @@ test('source contacts center, confirms creation, pushes native history and resum
     expect(await cycle()).toMatchObject({ phase: 'sync', cursor: 'live' })
     expect(nativeReads).toEqual(['start', 'part-2'])
     expect(management.currentLedger()!.readSyncProgress(sourceId).coverage?.count).toBe(2)
+    const legacy = await fetch(new URL(ingestPaths.checkpoint, ingest.url), { headers: { Authorization: `Bearer ${token}` } })
+    expect(legacy.status).toBe(409)
+    expect(await legacy.json()).toEqual({ error: { code: 'source_update_required' } })
+    const adminSnapshot = await fetch(new URL('api/sources', diagnostics.url), { headers: { 'X-Magpie-Usage-Admin': adminToken } })
+    expect(adminSnapshot.status).toBe(200)
+    expect(await adminSnapshot.json()).toMatchObject({ sources: [{ id: sourceId, reportingIssue: 'source_update_required' }] })
+    expect(await target.checkpoint()).toMatchObject({ cursor: 'live' })
     const first = (await send()).body
+    expect(first.sources[0].reportingIssue).toBeNull()
     expect((await send({ action: 'update', id: sourceId, revision: first.revision, enabled: false })).status).toBe(200)
     expect(await cycle()).toMatchObject({ phase: 'paused' })
     expect(nativeReads).toHaveLength(2)
@@ -136,7 +147,107 @@ test('source contacts center, confirms creation, pushes native history and resum
   } finally {
     aggregate.close()
     await Promise.all([native.stop(true), ingest.stop(true), diagnostics.stop(true)])
-    management.currentLedger()?.db.close()
+    management.currentLedger()?.db.close(true)
+    await remove()
+  }
+})
+
+test('sends canonical summaries over HTTP and replays the same pending page after a lost receipt', async () => {
+  const { directory, remove } = await scratch()
+  const path = join(directory, 'summary.sqlite')
+  const sourceId = id()
+  const token = 'a'.repeat(64)
+  const digest = createHash('sha256').update(token, 'ascii').digest('hex')
+  const ledger = createCenterLedger(':memory:', id(), [{ id: sourceId, name: 'Fixture', enabled: true, digest, seenAt: null }])
+  let aggregate = openAggregate(path)
+  const checkpoint = ledger.checkpoint(sourceId)
+  const captured: string[] = []
+  const cursors: string[] = []
+  let loseReceipt = true
+  const ingest = createIngest(() => ledger, async () => { throw new Error('unexpected_enrollment') },
+    async () => new Response(null, { status: 404 }))
+  const receiver = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
+    const page = new URL(request.url).pathname === ingestPaths.pages
+    if (page) captured.push(await request.clone().text())
+    const response = await ingest(request)
+    if (page && loseReceipt) {
+      expect(response.status).toBe(200)
+      loseReceipt = false
+      return new Response(null, { status: 503 })
+    }
+    return response
+  } })
+  const common = {
+    origin: 'gateway', t: '2026-11-27T08:05:00Z', provider: 'private-provider', model: 'private-model',
+    agent: 'private-agent-a', agentName: 'private-agent-name', providerName: 'private-provider-name', modelName: 'private-model-name',
+    providerAccount: 'private-account', callerKeyId: 'private-key', rid: 'private-request', session: 'private-session',
+    original_ids: { native_session_id: 'private-native-session', request_id: 'private-request' },
+    credits: 7.5, in: 1, out: 1, cache_read: 0, cache_write: 0, priced: true, cost: 0.25, status: 200, ms: 0,
+  }
+  const firstRows = [
+    { ...common, id: 'u_' + '1'.repeat(20), seq: 1 },
+    { ...common, id: 'u_' + '2'.repeat(20), seq: 2, agent: 'private-agent-b', origin: 'reported', out: 150, ms: 2500, ttft_ms: 500 },
+    { ...common, id: 'u_' + '3'.repeat(20), seq: 3, model: 'private-namespace/gpt-5.2', cache_read: 1000 },
+    { ...common, id: 'u_' + '4'.repeat(20), seq: 4, model: 'claude-sonnet-4-5', in: 40 },
+    { ...common, id: 'u_' + '5'.repeat(20), seq: 5, model: 'gemini-2.5-pro', in: 30 },
+    { ...common, id: 'u_' + '6'.repeat(20), seq: 6, agent: 'private-namespace/codex', model: 'private-namespace/gpt-6.2-sol',
+      out: 120, ms: 2200, ttft_ms: 200 },
+  ]
+  const native = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
+    const { pathname, searchParams } = new URL(request.url)
+    if (pathname === '/v1/magpie/concurrency') return Response.json({ requests: 3, waiting: 1, active: [{ session: 'private-session' }] })
+    if (pathname === '/v1/models') return Response.json({ data: [{ id: 'private-model-a', owned_by: 'private-owner' },
+      { id: 'private-model-b', owned_by: 'private-owner' }, { id: 'private-model-c', owned_by: 'private-other-owner' }] })
+    expect(pathname).toBe('/v1/magpie/usage/requests')
+    expect(searchParams.get('computer')).toBe('this')
+    const cursor = searchParams.get('cursor')!
+    cursors.push(cursor)
+    if (cursor === 'start') return Response.json({ rows: firstRows, deleted: [], next_cursor: 'first', has_more: false })
+    expect(cursor).toBe('first')
+    return Response.json({ rows: [{ ...firstRows[2], seq: 7, cache_read: 2 }, { ...firstRows[5], seq: 9, ms: 250 }],
+      deleted: [{ id: firstRows[1].id, seq: 8 }], next_cursor: 'corrected', has_more: false })
+  } })
+  try {
+    const target = openReportingTarget(receiver.url, token, 2_000)
+    const cycle = () => synchronizeRound({ gateway: native.url, timeoutMs: 2_000, sourceId, centerId: ledger.centerId, aggregate }, target, () => {})
+    await expect(cycle()).rejects.toMatchObject({ code: 'unavailable' })
+    expect(captured).toHaveLength(1)
+    const body = JSON.parse(captured[0])
+    expect(body.runtime).toMatchObject({ capacity: { requests: 3, waiting: 1 }, modelCount: 3, providerCount: 2 })
+    const sessions = body.upserts.filter((row: { sessionKey?: string }) => row.sessionKey)
+    const privateSessions = sessions.filter((row: { agent: string }) => row.agent === 'other')
+    expect(privateSessions).toHaveLength(2)
+    expect(new Set(privateSessions.map((row: { sessionKey: string }) => row.sessionKey)).size).toBe(2)
+    expect(privateSessions.find((row: { totals: { calls: number } }) => row.totals.calls === 4)?.models)
+      .toEqual(['gpt-5.2', 'claude-sonnet-4-5', 'gemini-2.5-pro'])
+    expect(body.upserts).toContainEqual(expect.objectContaining({ agent: 'codex', model: 'gpt-6.2-sol' }))
+    expect(ledger.checkpoint(sourceId)).toMatchObject({ cursor: 'first', phase: 'sync' })
+    aggregate.close()
+    aggregate = openAggregate(path)
+    const { pending } = aggregate.reconcile(checkpoint)
+    expect(JSON.stringify(pending)).toBe(captured[0])
+    expect((await target.commit(pending!)).checkpoint).toEqual(await target.checkpoint())
+    expect(captured[1]).toBe(captured[0])
+    const totals = () => ledger.db.query(`SELECT SUM(json_extract(totals, '$.calls')) AS calls,
+      SUM(json_extract(totals, '$.cacheRead')) AS cacheRead, SUM(json_extract(totals, '$.decodeN')) AS speedSamples,
+      SUM(json_extract(totals, '$.rankRequests')) AS rankRequests, SUM(json_extract(totals, '$.rankSpeedN')) AS rankSpeedSamples
+      FROM usage_buckets`).get()
+    expect(totals()).toEqual({ calls: 6, cacheRead: 1000, speedSamples: 2, rankRequests: 2, rankSpeedSamples: 2 })
+    expect((await cycle()).cursor).toBe('corrected')
+    expect(cursors).toEqual(['start', 'first'])
+    expect(totals()).toEqual({ calls: 5, cacheRead: 2, speedSamples: 0, rankRequests: 1, rankSpeedSamples: 0 })
+    expect(ledger.db.query("SELECT count(*) AS count FROM session_summaries WHERE agent = 'other'").get()).toEqual({ count: 1 })
+    for (const wire of captured) {
+      for (const privateField of ['private-', '"origin"', '"provider"', '"credits"', '"quotas"', '"original_ids"', '"rowKey"']) {
+        expect(wire).not.toContain(privateField)
+      }
+    }
+    expect(JSON.stringify(ledger.db.query('SELECT * FROM usage_buckets').all())).not.toContain('private-')
+    expect(JSON.stringify(ledger.db.query('SELECT * FROM session_summaries').all())).not.toContain('private-')
+  } finally {
+    aggregate.close()
+    ledger.db.close(true)
+    await Promise.all([native.stop(true), receiver.stop(true)])
     await remove()
   }
 })
@@ -148,7 +259,7 @@ test('one-time enrollment expires, retries safely after a lost reply, and binds 
   const origin = new URL('https://192.168.0.100:3494/')
   let time = Date.now()
   const management = await openCenterManagement(center.directory, origin, () => {}, () => time)
-  const ingest = createIngest(management.currentLedger, management.notePending, management.redeemInvitation)
+  const ingest = createIngest(management.currentLedger, management.notePending, management.redeemInvitation, management.setReportingIssue)
   let connections = 0
   const connect: NonNullable<Parameters<typeof createSourceEnrollment>[1]> = async (url, init) => {
     connections++
@@ -187,14 +298,35 @@ test('one-time enrollment expires, retries safely after a lost reply, and binds 
     expect(Object.keys(payload)).toEqual(['enrollmentFile'])
     expect(JSON.stringify(payload)).not.toContain(stored.token)
     expect(await exists(join(center.directory, 'center.sqlite'))).toBe(false)
-    const checkpoint = () => ingest(new Request(new URL(ingestPaths.checkpoint, origin), {
-      headers: { Authorization: `Bearer ${stored.token}` },
+    const checkpoint = (protocol: Record<string, string> = {
+      [reportingProtocolHeaders.min]: '2', [reportingProtocolHeaders.max]: '2',
+    }) => ingest(new Request(new URL(ingestPaths.checkpoint, origin), {
+      headers: { Authorization: `Bearer ${stored.token}`, ...protocol },
     }))
+    const unauthenticated = await ingest(new Request(new URL(ingestPaths.checkpoint, origin), {
+      headers: { Authorization: `Bearer ${'f'.repeat(64)}` },
+    }))
+    expect(unauthenticated.status).toBe(401)
+    expect((await send()).body.sources[0].reportingIssue).toBeNull()
+    expect(await (await checkpoint({})).json()).toEqual({ error: { code: 'source_update_required' } })
+    const incompatible = (await send()).body
+    expect(incompatible.sources[0]).toMatchObject({ phase: 'awaiting_contact', lastSeenAt: null, reportingIssue: 'source_update_required' })
+    expect((await send({ ...invite, action: 'prepare_create', revision: incompatible.revision })).status).toBe(409)
+    expect(await (await checkpoint({ [reportingProtocolHeaders.min]: '3', [reportingProtocolHeaders.max]: '4' })).json())
+      .toEqual({ error: { code: 'center_update_required' } })
+    expect((await send()).body.sources[0]).toMatchObject({ phase: 'awaiting_contact', lastSeenAt: null, reportingIssue: 'center_update_required' })
     expect(await (await checkpoint()).json()).toEqual({ error: { code: 'source_pending_approval' } })
     const waiting = (await send()).body
+    expect(waiting.sources[0]).toMatchObject({ phase: 'pending_approval', reportingIssue: null })
     const { confirmation } = (await send({ ...invite, action: 'prepare_create', revision: waiting.revision })).body
+    expect(await (await checkpoint({})).json()).toEqual({ error: { code: 'source_update_required' } })
+    expect((await send({ ...invite, action: 'confirm_create', revision: waiting.revision, confirmation })).status).toBe(409)
+    expect(await exists(join(center.directory, 'center.sqlite'))).toBe(false)
+    expect(await (await checkpoint()).json()).toEqual({ error: { code: 'source_pending_approval' } })
     expect((await send({ ...invite, action: 'confirm_create', revision: waiting.revision, confirmation })).status).toBe(200)
-    expect(await (await checkpoint()).json()).toMatchObject({ sourceId, cursor: 'start' })
+    const negotiated = await checkpoint()
+    expect(negotiated.headers.get(reportingProtocolHeaders.selected)).toBe('2')
+    expect(await negotiated.json()).toMatchObject({ sourceId, cursor: 'start' })
     const revision = (await send()).body.revision
     const replacement = (await send({ ...invite, revision })).body.code
     expect((await checkpoint()).status).toBe(200)
@@ -203,7 +335,7 @@ test('one-time enrollment expires, retries safely after a lost reply, and binds 
     expect((await sourceEnrollment(enroll(code))).status).toBe(400)
     expect(JSON.stringify((await send()).body)).not.toContain(replacement)
   } finally {
-    management.currentLedger()?.db.close()
+    management.currentLedger()?.db.close(true)
     await Promise.all([center.remove(), source.remove(), other.remove()])
   }
 })
@@ -226,10 +358,10 @@ test('starting and restarting roles serializes ownership and keeps an empty cent
     expect(response.body).toMatchObject({ localEnabled: true, ledger: 'ready' })
     expect(collectorStarts).toBe(1)
     expect((await send({ action: 'confirm_create', id: 'local', revision: snapshot.revision, confirmation: first.body.confirmation })).status).toBe(409)
-    management.currentLedger()?.db.close()
+    management.currentLedger()?.db.close(true)
     const successor = await openCenterManagement(directory, null, () => {})
     expect((await admin(successor)()).body).toMatchObject({ localEnabled: true, ledger: 'ready' })
-    successor.currentLedger()?.db.close()
+    successor.currentLedger()?.db.close(true)
   } finally { await remove() }
 })
 
@@ -301,7 +433,40 @@ test('a blocked reporting port preserves local collection and recovers on the sa
     const registered = await send({ action: 'create', id: sourceId, revision: recovered.revision, name: 'Synthetic source' })
     expect(registered.status).toBe(201)
     const invitation = (await send({ action: 'invite', id: sourceId, revision: registered.body.revision })).body.code
-    expect(JSON.parse(Buffer.from(invitation.split('.')[1], 'base64url').toString()).centerUrl).toBe(`http://${local.address}:${port}/`)
+    const enrollment = JSON.parse(Buffer.from(invitation.split('.')[1], 'base64url').toString())
+    expect(enrollment.centerUrl).toBe(`http://${local.address}:${port}/`)
+    const token = 'a'.repeat(64)
+    const accepted = await fetch(new URL(ingestPaths.enrollment, enrollment.centerUrl), {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(2000),
+      body: JSON.stringify({ centerId: enrollment.centerId, sourceId, invitation: enrollment.invitation,
+        reportDigest: createHash('sha256').update(token).digest('hex') }),
+    })
+    expect(accepted.status).toBe(204)
+
+    const adminToken = 'b'.repeat(64)
+    const queryToken = 'c'.repeat(64)
+    const pages = serveDiagnostics(diagnostics, 0, runtime.dashboard, runtime.manage, undefined, adminToken, undefined, queryToken)
+    try {
+      for (const [version, issue] of [[2, null], [1, 'source_update_required'], [3, 'center_update_required'], [2, null]] as const) {
+        const checkpoint = await fetch(new URL(ingestPaths.checkpoint, enrollment.centerUrl), { headers: {
+          Authorization: `Bearer ${token}`, [reportingProtocolHeaders.min]: String(version), [reportingProtocolHeaders.max]: String(version),
+        }, signal: AbortSignal.timeout(2000) })
+        expect(checkpoint.status).toBe(issue ? 409 : 200)
+        if (issue) expect(await checkpoint.json()).toEqual({ error: { code: issue } })
+        else expect(await checkpoint.json()).toMatchObject({ sourceId })
+        const snapshots = await Promise.all([
+          fetch(new URL('api/sources', pages.url), { headers: { 'X-Magpie-Usage-Admin': adminToken } }),
+          fetch(new URL('api/usage?period=7d', pages.url), { headers: { 'X-Magpie-Usage-Query': queryToken } }),
+        ])
+        for (const snapshot of snapshots) {
+          expect(snapshot.status).toBe(200)
+          expect((await snapshot.json()).sources).toEqual(expect.arrayContaining([
+            expect.objectContaining({ id: sourceId, reportingIssue: issue }),
+            expect.objectContaining({ id: 'local', reportingIssue: null }),
+          ]))
+        }
+      }
+    } finally { await pages.stop(true) }
   } finally {
     controller.abort()
     await runtime?.close()
@@ -321,7 +486,7 @@ test('retention cancels before the deadline and removes only the matched ledger 
   const diagnostics = createDiagnostics(id(), 'source')
   const first = createCenterLedger(path)
   const centerId = first.centerId
-  first.db.close()
+  first.db.close(true)
   try {
     await applyLedgerRetention(directory, 'source', id(), diagnostics, clock)
     expect(diagnostics.getStatus().cleanupAt).toBe(new Date(now + 7 * day).toISOString())
@@ -332,19 +497,20 @@ test('retention cancels before the deadline and removes only the matched ledger 
     expect(await exists(join(directory, 'center-cleanup.json'))).toBe(false)
     const reopened = openCenterLedger(path)
     expect(reopened.centerId).toBe(centerId)
-    reopened.db.close()
+    reopened.db.close(true)
     await applyLedgerRetention(directory, 'source', id(), diagnostics, clock)
     const backup = join(data, 'fixture-backup.sqlite')
     await rename(path, backup)
     const replacement = createCenterLedger(path)
-    replacement.db.close()
+    replacement.db.close(true)
     now += 7 * day
     await applyLedgerRetention(directory, 'source', id(), diagnostics, clock)
     expect(diagnostics.getStatus().cleanupState).toBe('identity_changed')
     expect(await exists(path)).toBe(true)
     await applyLedgerRetention(directory, 'center', id(), diagnostics, clock)
     await applyLedgerRetention(directory, 'source', id(), diagnostics, clock)
-    await Bun.write(path + '-journal', 'synthetic companion')
+    const journal = await open(path + '-journal', 'wx', 0o600)
+    try { await journal.writeFile('synthetic companion') } finally { await journal.close() }
     now += 7 * day
     await applyLedgerRetention(directory, 'source', id(), diagnostics, clock)
     expect(diagnostics.getStatus().cleanupState).toBe('deleted')

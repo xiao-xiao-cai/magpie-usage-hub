@@ -87,7 +87,7 @@ export async function readGatewayPid(baseUrl: URL, timeoutMs: number): Promise<n
 
 export async function readRuntimeSnapshot(gateway: URL, timeoutMs: number, signal?: AbortSignal) {
   const stop = deadline(Math.min(timeoutMs, 3_000), signal)
-  const [concurrency, quotas, models] = await Promise.all(['/v1/magpie/concurrency', '/v1/magpie/quotas?kept=1', '/v1/models']
+  const [concurrency, models] = await Promise.all(['/v1/magpie/concurrency', '/v1/models']
     .map(path => readGatewayJson(new URL(path, gateway), stop).catch(() => undefined)))
-  return makeRuntimeSnapshot(concurrency, quotas, models, new Date().toISOString())
+  return makeRuntimeSnapshot(concurrency, models, new Date().toISOString())
 }

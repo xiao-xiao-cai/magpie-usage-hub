@@ -41,7 +41,6 @@
 #leave-confirmation { padding: 8px 14px; border: 1px solid var(--line); background: var(--card); border-radius: var(--card-radius); }
 .confirmation p, #latest-source { margin: 0 0 6px; }
 #source-title { overflow-wrap: anywhere; }
-.notice { margin: 0; font-size: var(--text-control); color: var(--fg-2); overflow-wrap: anywhere; }
 #source-availability { border-block-start: 0; }
 #editor-availability > #source-availability { border: 1px solid var(--line); background: var(--card); border-radius: var(--card-radius); margin-block-end: 8px; }
 #source-availability:has(#sources-notice:empty):has(#management-reentry[hidden]) { display: none; }

@@ -4,14 +4,14 @@ import { chmod, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createCenterLedger, type CenterLedger, openCenterLedger } from '../../src/center/ledger.ts'
-import type { Checkpoint, PageSubmission } from '../../src/sync/protocol.ts'
+import { readPageSubmission, type Checkpoint, type PageSubmission } from '../../src/sync/protocol.ts'
 
 import { emptySessionTotals, emptyTotals, summaryId, type BucketKey, type Summary } from '../../src/sync/summary.ts'
 
 const recent = Date.parse('2026-11-27T19:00:00+08:00')
 const older = Date.parse('2026-10-04T09:00:00-04:00')
-const main: BucketKey = { hour: recent, origin: 'gateway', model: 'synthetic', agent: '', provider: '' }
-const late: BucketKey = { ...main, hour: older, origin: 'session' }
+const main: BucketKey = { hour: recent, model: 'gpt-5.2', agent: 'codex' }
+const late: BucketKey = { ...main, hour: older }
 
 function row(input = 8, key = main): Summary {
   return { ...key, totals: { ...emptyTotals(), calls: 1, input, output: 12, priced: 1 }, sessionTotals: emptySessionTotals() }
@@ -95,6 +95,45 @@ test('rolls back rows if the checkpoint fails and confirms the retry once', () =
   }
 })
 
+test('rejects invalid summary dimensions, removals, envelopes, runtime and histogram counts before committing', () => {
+  const ledger = createCenterLedger(':memory:')
+  try {
+    const checkpoint = ledger.checkpoint('local')
+    const payload = page(checkpoint, 1, [row()])
+    const summary = row()
+    const invalidPages = [
+      { ...payload, provider: 'private' },
+      { ...payload, upserts: [{ ...summary, origin: 'gateway' }] },
+      { ...payload, upserts: [{ ...summary, model: 'private/gpt-5.2' }] },
+      { ...payload, upserts: [{ ...summary, agent: 'private-agent' }] },
+      { ...payload, upserts: [{ ...summary, totals: { ...summary.totals, credits: 1 } }] },
+      { ...payload, upserts: [{ ...summary, totals: { ...summary.totals, speedHistogram: { '700': 1 } } }] },
+      { ...payload, upserts: [{ ...summary, totals: { ...summary.totals, rankTtftHistogram: { 'private': 1 } } }] },
+      { ...payload, upserts: [{ ...summary, totals: { ...summary.totals, cacheUnknownInput: 999 } }] },
+      { ...payload, upserts: [], removals: [{ ...main, provider: 'private' }] },
+      { ...payload, upserts: [], removals: [{ ...main, agent: 'private-agent' }] },
+      { ...payload, upserts: [], removals: [{ sessionKey: 'A'.repeat(64) }] },
+      { ...payload, upserts: [{ sessionKey: 'a'.repeat(64), agent: 'codex', firstHour: recent, lastHour: recent,
+        models: ['private-label'], totals: emptyTotals() }] },
+      { ...payload, runtime: { sampledAt: '2026-11-27T08:00:00Z', capacity: null, modelCount: 1, providerCount: 2 } },
+      { ...payload, runtime: { sampledAt: '2026-11-27T08:00:00Z', capacity: null, modelCount: 1, providerCount: 1, quotas: {} } },
+      { ...payload, runtime: { sampledAt: '2026-11-27T08:00:00Z', capacity: { requests: 1, waiting: 0, active: [] }, modelCount: null, providerCount: null } },
+      { ...payload, activity: { sampledAt: '2026-11-27T08:00:00Z', periods: [], title: 'private' } },
+      { ...payload, hasMore: true, activity: null },
+    ]
+    for (const invalid of invalidPages) {
+      expect(() => readPageSubmission(invalid)).toThrow()
+      expect(() => ledger.commit(invalid as PageSubmission)).toThrow()
+    }
+    expect(() => ledger.commit({ ...payload, upserts: [], removals: [{ ...main, hour: recent + 1 }] })).toThrow('invalid_page_row')
+    expect(ledger.checkpoint('local')).toEqual(checkpoint)
+    expect(visibleRows(ledger, 'local')).toEqual([])
+    expect(ledger.commit(payload).upserted).toBe(1)
+  } finally {
+    ledger.db.close()
+  }
+})
+
 test('keeps an expired snapshot visible during rebuild and waits for confirmation on a reset', async () => {
   const ledger = createCenterLedger(':memory:')
   try {
@@ -121,14 +160,14 @@ test('keeps an expired snapshot visible during rebuild and waits for confirmatio
   }
 })
 
-test('opens only an existing current ledger and leaves a development-era file unchanged', async () => {
+test('rejects an unrecognized legacy schema and reopens a migrated ledger', async () => {
   const directory = await mkdtemp(join(await realpath(tmpdir()), 'mpu-center-ledger-'))
   const path = join(directory, 'center.sqlite')
   try {
     expect(() => openCenterLedger(path)).toThrow('ledger_missing')
     expect(await Bun.file(path).exists()).toBe(false)
     const old = new Database(path, { create: true })
-    old.exec(`PRAGMA user_version = 3; CREATE TABLE old_data (value TEXT); INSERT INTO old_data VALUES ('keep');`)
+    old.exec(`PRAGMA user_version = 6; CREATE TABLE old_data (value TEXT); INSERT INTO old_data VALUES ('keep');`)
     old.close()
     await chmod(path, 0o600)
     const before = await Bun.file(path).arrayBuffer()
@@ -137,8 +176,13 @@ test('opens only an existing current ledger and leaves a development-era file un
     const freshPath = join(directory, 'fresh.sqlite')
     const fresh = createCenterLedger(freshPath)
     const id = fresh.centerId
-    fresh.db.close()
+    fresh.db.close(true)
     const reopened = openCenterLedger(freshPath)
-    try { expect(reopened.centerId).toBe(id) } finally { reopened.db.close() }
+    try {
+      expect(reopened.centerId).toBe(id)
+      expect(reopened.db.query('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+      expect(reopened.db.query<{ name: string }, []>('PRAGMA table_info(usage_buckets)').all().map(column => column.name))
+        .toEqual(['source_id', 'generation', 'bucket_key', 'time_ms', 'agent', 'model', 'totals', 'session_totals'])
+    } finally { reopened.db.close(true) }
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
