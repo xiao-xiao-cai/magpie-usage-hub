@@ -1,42 +1,115 @@
 import { Database } from 'bun:sqlite'
 import { randomBytes } from 'node:crypto'
-import { closeSync, lstatSync, openSync } from 'node:fs'
 import { createCalendar } from '../center/time.ts'
+import { StateError } from '../state/errors.ts'
+import { migrateAggregate } from '../state/migrations.ts'
+import { assertSqliteHealthy, checkSqliteFiles, removeSqliteRebuildTemps, replaceSqliteDatabase } from '../state/preview-rebuild.ts'
 import { mapNativePage } from './mapping.ts'
 import { pageBodyLimit, readPageSubmission, type Checkpoint, type PageSubmission, type UsageRow } from './protocol.ts'
 import { addTotals, emptySessionTotals, emptyTotals, sessionMetricKeys, summaryId, usageTotals,
   type BucketKey, type Summary, type SummaryKey, type Totals } from './summary.ts'
 import type { RuntimeSnapshot } from './runtime-snapshot.ts'
+import type { SessionActivitySnapshot } from './session-activity.ts'
 
 type Contribution = { bucket: BucketKey; sessionKey: string | null; totals: Totals }
 type Saved = { centerId: string; generation: number; cursor: string; timeZone: string; pending: string | null }
 type StoredContribution = { seq: number; data: string | null }
 
 export class SummaryPageTooLarge extends Error {}
+export const aggregateVersion = 2
+
+export class AggregateFailure extends Error {
+  constructor(readonly code: 'aggregate_unprotected' | 'aggregate_version_unsupported' | 'aggregate_invalid' | 'aggregate_rebuild_failed') {
+    super(code)
+  }
+}
+
+// Both 1.0.0 and the preview used this schema, with user_version 0 and 1 respectively.
+const legacySchema = [
+  'CREATE INDEX by_bucket ON contributions(bucket_key)',
+  'CREATE INDEX by_session ON contributions(session_key)',
+  `CREATE TABLE contributions (row_key TEXT PRIMARY KEY, seq INTEGER NOT NULL,
+    bucket_key TEXT, session_key TEXT, data TEXT) STRICT, WITHOUT ROWID`,
+  `CREATE TABLE progress (id INTEGER PRIMARY KEY, centerId TEXT NOT NULL, generation INTEGER NOT NULL,
+    cursor TEXT NOT NULL, timeZone TEXT NOT NULL, pending TEXT) STRICT`,
+  'CREATE TABLE secret (id INTEGER PRIMARY KEY, value TEXT NOT NULL) STRICT',
+]
+
+function normalizedSql(sql: string) {
+  return sql.replace(/\s+/gu, '').toLowerCase()
+}
+
+function readSecret(db: Database): string | null {
+  const secret = db.query<{ value: string }, []>('SELECT value FROM secret WHERE id = 1').get()?.value
+  return typeof secret === 'string' && /^[a-f0-9]{64}$/u.test(secret) ? secret : null
+}
+
+function readRebuildInput(db: Database) {
+  const version = db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version
+  if (version !== 0 && version !== 1) return undefined
+  const schema = db.query<{ sql: string | null }, []>('SELECT sql FROM sqlite_schema ORDER BY name').all()
+  if (version === 0 && schema.length === 0) return { version, empty: true, centerId: null, secret: null }
+  if (schema.length !== legacySchema.length || schema.some(({ sql }, index) =>
+    sql === null || normalizedSql(sql) !== normalizedSql(legacySchema[index]))) {
+    throw new AggregateFailure('aggregate_version_unsupported')
+  }
+  return { version, empty: false,
+    centerId: db.query<{ centerId: string }, []>('SELECT centerId FROM progress WHERE id = 1').get()?.centerId ?? null,
+    secret: readSecret(db) }
+}
+
+function initializeAggregate(db: Database, secret: string | null = null) {
+  migrateAggregate(db)
+  db.run('INSERT INTO secret (id, value) VALUES (1, ?)', [secret ?? randomBytes(32).toString('hex')])
+}
 
 export function openAggregate(path: string) {
-  if (path !== ':memory:') {
-    const existing = lstatSync(path, { throwIfNoEntry: false })
-    if (!existing) closeSync(openSync(path, 'wx', 0o600))
-    else if (!existing.isFile() || existing.nlink !== 1 || (process.platform !== 'win32' && (existing.mode & 0o077) !== 0)) {
-      throw new Error('aggregate_unprotected')
-    }
-  }
-  const db = new Database(path)
+  let db: Database | undefined
+  let rebuilding = false
   try {
-    db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;
-      CREATE TABLE IF NOT EXISTS progress (id INTEGER PRIMARY KEY, centerId TEXT NOT NULL, generation INTEGER NOT NULL,
-        cursor TEXT NOT NULL, timeZone TEXT NOT NULL, pending TEXT) STRICT;
-      CREATE TABLE IF NOT EXISTS secret (id INTEGER PRIMARY KEY, value TEXT NOT NULL) STRICT;
-      CREATE TABLE IF NOT EXISTS contributions (row_key TEXT PRIMARY KEY, seq INTEGER NOT NULL,
-        bucket_key TEXT, session_key TEXT, data TEXT) STRICT, WITHOUT ROWID;
-      CREATE INDEX IF NOT EXISTS by_bucket ON contributions(bucket_key);
-      CREATE INDEX IF NOT EXISTS by_session ON contributions(session_key);`)
-    db.run('INSERT OR IGNORE INTO secret (id, value) VALUES (1, ?)', [randomBytes(32).toString('hex')])
-    return aggregateStore(db, db.query<{ value: string }, []>('SELECT value FROM secret WHERE id = 1').get()!.value)
+    if (path === ':memory:') {
+      db = new Database(path)
+      initializeAggregate(db)
+    } else {
+      if (checkSqliteFiles(path)) {
+        db = new Database(path, { create: false })
+        db.exec('PRAGMA synchronous = FULL; PRAGMA trusted_schema = OFF;')
+      }
+      const input = db ? readRebuildInput(db) : null
+      if (input !== undefined) {
+        db?.close(true)
+        db = undefined
+        rebuilding = true
+        replaceSqliteDatabase(path, (next, previous) => {
+          const current = previous ? readRebuildInput(previous) : null
+          if (JSON.stringify(current) !== JSON.stringify(input)) throw new AggregateFailure('aggregate_invalid')
+          initializeAggregate(next, current?.secret)
+        })
+        rebuilding = false
+        db = new Database(path, { create: false })
+      } else {
+        assertSqliteHealthy(db!)
+        migrateAggregate(db!)
+      }
+    }
+    if (!db) throw new AggregateFailure('aggregate_invalid')
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA trusted_schema = OFF;')
+    const secret = readSecret(db)
+    if (!secret) throw new AggregateFailure('aggregate_invalid')
+    removeSqliteRebuildTemps(path)
+    return aggregateStore(db, secret)
   } catch (error) {
-    db.close()
-    throw error
+    db?.close(true)
+    if (error instanceof AggregateFailure) throw error
+    if (error instanceof StateError) {
+      if (error.code === 'state_invalid') throw new AggregateFailure('aggregate_invalid')
+      if (error.code === 'ledger_file_unprotected') throw new AggregateFailure('aggregate_unprotected')
+      throw error
+    }
+    if (error instanceof Error && error.message === 'aggregate_version_unsupported') {
+      throw new AggregateFailure('aggregate_version_unsupported')
+    }
+    throw new AggregateFailure(rebuilding ? 'aggregate_rebuild_failed' : 'aggregate_invalid')
   }
 }
 
@@ -57,7 +130,7 @@ function aggregateStore(db: Database, secret: string) {
     const models = new Map<string, number>()
     let firstHour = Infinity
     let lastHour = -Infinity
-    let agent = ''
+    let agent = 'other'
     for (const { data } of rows) {
       const contribution = JSON.parse(data) as Contribution
       addTotals(totals, contribution.totals)
@@ -66,7 +139,8 @@ function aggregateStore(db: Database, secret: string) {
       lastHour = Math.max(lastHour, bucket.hour)
       if (session) {
         agent = bucket.agent
-        if (bucket.model) models.set(bucket.model, (models.get(bucket.model) ?? 0) + contribution.totals.input + contribution.totals.output)
+        const { input, output, cacheRead, cacheWrite } = contribution.totals
+        models.set(bucket.model, (models.get(bucket.model) ?? 0) + input + output + cacheRead + cacheWrite)
       } else if (contribution.sessionKey !== null) {
         for (const metric of sessionMetricKeys) sessionTotals[metric] += contribution.totals[metric]
       }
@@ -94,8 +168,9 @@ function aggregateStore(db: Database, secret: string) {
       }
       if (checkpoint.cursor === saved.cursor) {
         if (pending.revision !== checkpoint.revision) {
-          pending.revision = checkpoint.revision
-          db.run('UPDATE progress SET pending = ? WHERE id = 1', [JSON.stringify(pending)])
+          const revised = { ...pending, revision: checkpoint.revision }
+          db.run('UPDATE progress SET pending = ? WHERE id = 1', [JSON.stringify(revised)])
+          return { pending: revised } as const
         }
         return { pending } as const
       }
@@ -105,10 +180,15 @@ function aggregateStore(db: Database, secret: string) {
   })
 
   function acknowledge(page: PageSubmission) {
+    if (progress.get()?.pending !== JSON.stringify(page)) throw new Error('aggregate_pending_mismatch')
     db.run('UPDATE progress SET cursor = ?, pending = NULL WHERE id = 1', [page.nextCursor])
   }
 
-  const prepare = db.transaction((checkpoint: Checkpoint, payload: unknown, runtime: RuntimeSnapshot | null = null) => {
+  const prepare = db.transaction((checkpoint: Checkpoint, payload: unknown, runtime: RuntimeSnapshot | null = null,
+    activity?: SessionActivitySnapshot | null) => {
+    const saved = progress.get()
+    if (!saved || saved.pending !== null || saved.centerId !== checkpoint.centerId || saved.generation !== checkpoint.generation
+      || saved.cursor !== checkpoint.cursor || saved.timeZone !== checkpoint.timeZone) throw new Error('aggregate_checkpoint_mismatch')
     const native = mapNativePage(payload, checkpoint.cursor, secret)
     const calendar = createCalendar(checkpoint.timeZone)
     const changed = new Map<string, SummaryKey>()
@@ -124,8 +204,7 @@ function aggregateStore(db: Database, secret: string) {
       if (old && old.seq >= seq) return
       if (old?.data) mark(JSON.parse(old.data) as Contribution)
       if (row) {
-        const bucket = { hour: calendar.hourStart(Date.parse(row.t)), origin: row.origin,
-          agent: row.agent, provider: row.provider, model: row.model }
+        const bucket = { hour: calendar.hourStart(Date.parse(row.t)), agent: row.agent, model: row.model }
         const contribution = { bucket, sessionKey: row.sessionKey, totals: usageTotals(row) }
         write.run(rowKey, seq, summaryId(bucket), row.sessionKey, JSON.stringify(contribution))
         mark(contribution)
@@ -136,7 +215,8 @@ function aggregateStore(db: Database, secret: string) {
     for (const row of native.upserts) apply(row.rowKey, row.seq, row)
     for (const row of native.removals) apply(row.rowKey, row.seq)
     const page: PageSubmission = { sourceId: checkpoint.sourceId, revision: checkpoint.revision,
-      nextCursor: native.nextCursor, hasMore: native.hasMore, upserts: [], removals: [], ...(runtime ? { runtime } : {}) }
+      nextCursor: native.nextCursor, hasMore: native.hasMore, upserts: [], removals: [],
+      ...(runtime ? { runtime } : {}), ...(activity === undefined ? {} : { activity }) }
     for (const key of changed.values()) {
       const summary = summarize(key)
       if (summary) page.upserts.push(summary)
@@ -149,7 +229,7 @@ function aggregateStore(db: Database, secret: string) {
     return submission
   })
 
-  return { reconcile, acknowledge, prepare, close: () => db.close() }
+  return { reconcile, acknowledge, prepare, close: () => db.close(true) }
 }
 
 export type AggregateStore = ReturnType<typeof openAggregate>

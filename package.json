@@ -1,6 +1,6 @@
 {
   "name": "magpie-usage-hub",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "description": "View request counts, token usage, and costs across your Magpie devices in one dashboard.",
   "keywords": ["magpie-page"],
@@ -15,7 +15,9 @@
   "files": [
     "CHANGELOG.md",
     "server.ts",
-    "src/",
+    "src/**/*.ts",
+    "src/state/migrations/*/*.sql",
+    "src/state/migrations/*/meta/_journal.json",
     "page/",
     "ui/"
   ],
@@ -37,12 +39,20 @@
     "options": {}
   },
   "scripts": {
+    "db:generate:center": "drizzle-kit generate --config=scripts/drizzle.center.config.ts",
+    "db:generate:aggregate": "drizzle-kit generate --config=scripts/drizzle.aggregate.config.ts",
+    "db:check:center": "drizzle-kit check --config=scripts/drizzle.center.config.ts",
+    "db:check:aggregate": "drizzle-kit check --config=scripts/drizzle.aggregate.config.ts",
     "pack:release": "node scripts/pack-release.mjs",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
+  "dependencies": {
+    "drizzle-orm": "0.45.4"
+  },
   "devDependencies": {
-    "@types/bun": "1.4.2",
+    "@types/bun": "1.4.5",
+    "drizzle-kit": "0.31.11",
     "typescript": "5.9.3"
   }
 }

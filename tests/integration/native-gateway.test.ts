@@ -1,9 +1,11 @@
 import { expect, test } from 'bun:test'
 import { sourceAddressAllowed, readSourceAllowedCidrs } from '../../src/gateway/address.ts'
-import { readNativeChanges } from '../../src/gateway/client.ts'
+import { readNativeChanges, readRuntimeSnapshot } from '../../src/gateway/client.ts'
 import { readPrivateOrigin } from '../../src/options.ts'
 import { openAggregate } from '../../src/sync/aggregate.ts'
 import { synchronizeRound, type ReportingTarget } from '../../src/sync/runner.ts'
+import { publicAgent, publicModel, isPublicAgent, isPublicModel } from '../../src/sync/public-ids.ts'
+import { mapNativePage } from '../../src/sync/mapping.ts'
 
 test('the source allowlist uses the socket peer and only private CIDRs', () => {
   const ranges = readSourceAllowedCidrs('192.168.0.0/24, fd01:aaaa::/32 100.64.0.0/10')!
@@ -40,6 +42,64 @@ test('loopback cursor reads keep the computer filter and position when reducing 
   } finally {
     await server.stop(true)
   }
+})
+
+test('recognizes the bundled public IDs and strips only local namespaces', () => {
+  for (const model of ['gpt-5.2-codex', 'gpt-5.2', 'claude-sonnet-4-5', 'claude-opus-4-5', 'gemini-2.5-pro',
+    'gemini-2.5-flash', 'gpt-6.2-sol', 'gpt-6.2-astra']) {
+    expect(publicModel(`private-relay/namespace/${model}`)).toBe(model)
+    expect(isPublicModel(model)).toBe(true)
+    expect(isPublicModel(`private-relay/${model}`)).toBe(false)
+  }
+  for (const model of ['gpt-5.2-private', 'my-gpt-5.2', 'private-relay/GPT-5.2', 'private-relay/', '', 'private-model']) {
+    expect(publicModel(model)).toBe('other')
+  }
+  expect(publicAgent('private-namespace/codex')).toBe('codex')
+  expect(publicAgent('private-namespace/vibe')).toBe('vibe')
+  expect(isPublicAgent('vibe')).toBe(true)
+  expect(publicAgent('private-namespace/codex-private')).toBe('other')
+  expect(isPublicAgent('private-namespace/codex')).toBe(false)
+})
+
+test('runtime sampling exposes only capacity and model catalog counts', async () => {
+  const paths: string[] = []
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch(request) {
+    const path = new URL(request.url).pathname
+    paths.push(path)
+    if (path === '/v1/magpie/concurrency') return Response.json({ requests: 2, waiting: 1, active: ['private-session'] })
+    if (path === '/v1/models') return Response.json({ data: [{ id: 'private-model-a', owned_by: 'private-owner' },
+      { id: 'private-model-b', owned_by: 'private-owner' }, { id: 'private-model-c', owned_by: 'private-other-owner' }] })
+    return new Response(null, { status: 404 })
+  } })
+  try {
+    const runtime = await readRuntimeSnapshot(server.url, 1000)
+    expect(paths.sort()).toEqual(['/v1/magpie/concurrency', '/v1/models'])
+    expect(runtime).toEqual({ sampledAt: expect.any(String), capacity: { requests: 2, waiting: 1 }, modelCount: 3, providerCount: 2 })
+    expect(JSON.stringify(runtime)).not.toContain('private-')
+  } finally { await server.stop(true) }
+})
+
+test('rejects malformed native envelope, deletion and consumed metric types', () => {
+  const row = { id: 'u_' + 'a'.repeat(20), seq: 1, origin: 'gateway', agent: 'codex', provider: 'fixture', model: 'gpt-5.2',
+    t: '2026-11-27T08:00:00Z', in: 1, out: 1, cache_read: 0, cache_write: 0, priced: false, status: 200, ms: 10 }
+  const page = { rows: [row], deleted: [], next_cursor: 'next', has_more: false }
+  for (const malformed of [{ ...page, private: 'fixture' },
+    { ...page, deleted: [{ id: 'u_' + 'b'.repeat(20), seq: 2, private: 'fixture' }] },
+    { ...page, rows: [{ ...row, ttft_ms: '10' }] }, { ...page, rows: [{ ...row, compaction: 'false' }] },
+    { ...page, rows: [{ ...row, up_bytes: -1 }] }, { ...page, rows: [{ ...row, image_files_saved: 2.5 }] }]) {
+    expect(() => mapNativePage(malformed, 'start', 'fixture')).toThrow('incompatible_response')
+  }
+})
+
+test('uses original client identities for separate sessions after native reclassification', () => {
+  const row = { id: 'u_' + 'a'.repeat(20), seq: 1, origin: 'gateway', agent: 'private-group', provider: 'fixture', model: 'gpt-5.2',
+    t: '2026-11-27T08:00:00Z', in: 1, out: 1, cache_read: 0, cache_write: 0, priced: false, status: 200, ms: 0,
+    original_ids: { native_session_id: 'same-native-session' } }
+  const page = mapNativePage({ rows: [{ ...row, client: 'private-client-a' },
+    { ...row, id: 'u_' + 'b'.repeat(20), seq: 2, client: 'private-client-b' }], deleted: [], next_cursor: 'next', has_more: false },
+  'start', 'fixture')
+  expect(page.upserts.map(row => row.agent)).toEqual(['other', 'other'])
+  expect(new Set(page.upserts.map(row => row.sessionKey)).size).toBe(2)
 })
 
 test('aborting an in-flight page prevents both commit and cursor recovery', async () => {

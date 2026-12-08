@@ -37,9 +37,30 @@ window.usageHubFormat = (() => {
   }
 
   function duration(value) {
-    if (!Number.isFinite(value) || value <= 0) return '—'
+    if (!Number.isFinite(value) || value < 0) return '—'
     const milliseconds = Math.round(value)
     return milliseconds < 1000 ? t('{value} ms', { value: number().format(milliseconds) }) : t('{value} s', { value: decimal(milliseconds / 1000, milliseconds < 10_000 ? 1 : 0) })
+  }
+
+  function bytes(value) {
+    if (!Number.isFinite(value)) return '—'
+    const units = ['B', 'KB', 'MB', 'GB', 'TB']
+    let unit = 0
+    while (value >= 1000 && unit < units.length - 1) { value /= 1000; unit++ }
+    return `${decimal(value, unit && value < 10 ? 1 : 0)} ${units[unit]}`
+  }
+
+  function activeTime(seconds) {
+    if (!Number.isFinite(seconds)) return '—'
+    const hours = Math.floor(seconds / 3600)
+    const minutes = Math.floor(seconds / 60) % 60
+    return hours ? t('{hours} h {minutes} min', { hours: number().format(hours), minutes })
+      : minutes ? t('{value} min', { value: minutes }) : t('{value} s', { value: Math.round(seconds) })
+  }
+
+  function cacheRate(totals) {
+    const knownInput = totals.input + totals.cacheRead + totals.cacheWrite - totals.cacheUnknownInput
+    return knownInput > 0 ? Math.min(1, totals.cacheRead / knownInput) : null
   }
 
   function createTimeFormats(timeZone) {
@@ -82,5 +103,5 @@ window.usageHubFormat = (() => {
     return { wall, instant }
   }
 
-  return { compactCount, cost, summaryAmount, duration, createTimeFormats, createRangeClock }
+  return { compactCount, cost, summaryAmount, duration, bytes, activeTime, cacheRate, createTimeFormats, createRangeClock }
 })()

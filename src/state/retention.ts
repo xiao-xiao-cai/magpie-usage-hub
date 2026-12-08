@@ -1,15 +1,18 @@
-import { lstat, mkdir, open, readdir, realpath, unlink } from 'node:fs/promises'
+import { lstat, mkdir, readdir, realpath, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Diagnostics } from '../diagnostics.ts'
 import { isRecord } from '../center/http.ts'
 import { StateError } from './errors.ts'
 import { readStateJson, writeStateJson } from './store.ts'
 import { readRevision } from '../sync/protocol.ts'
-import { ledgerVersion } from '../center/ledger.ts'
+import { isInitializedCenterLedger } from '../center/ledger.ts'
+import { readCenterState } from '../center/sources.ts'
+import { removeSqliteRebuildTemps, sqliteSidecars } from './preview-rebuild.ts'
 
 const cleanupFile = 'center-cleanup.json'
 const retentionMs = 7 * 24 * 60 * 60 * 1_000
-const ledgerFiles = ['center.sqlite', 'local-summary.sqlite'].flatMap(file => ['', '-wal', '-shm', '-journal'].map(suffix => `${file}${suffix}`))
+const databaseNames = ['center.sqlite', 'local-summary.sqlite']
+const ledgerFiles = databaseNames.flatMap(file => ['', ...sqliteSidecars].map(suffix => `${file}${suffix}`))
 type Cleanup = { revision: string; due: number; identity: string; armed: boolean; done: boolean }
 
 export async function protectedSubdirectory(parent: string, name: string, create = true): Promise<string | undefined> {
@@ -25,7 +28,7 @@ export async function protectedSubdirectory(parent: string, name: string, create
 async function identity(path: string): Promise<string | null> {
   const stat = await lstat(path, { throwIfNoEntry: false, bigint: true })
   if (!stat) return null
-  if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077n) !== 0n)) {
+  if (!stat.isFile() || stat.nlink !== 1n || (process.platform !== 'win32' && (stat.mode & 0o077n) !== 0n)) {
     throw new StateError('ledger_file_unprotected')
   }
   return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`
@@ -52,14 +55,10 @@ export async function applyLedgerRetention(
     await cancel()
     return
   }
-  if (role === 'source' && !task && current) {
-    const file = await open(main!, 'r')
-    try {
-      const header = Buffer.alloc(64)
-      const { bytesRead } = await file.read(header, 0, header.length, 0)
-      if (bytesRead !== header.length || header.toString('latin1', 0, 16) !== 'SQLite format 3\0'
-        || header.readUInt32BE(60) !== ledgerVersion) return
-    } finally { await file.close() }
+  if (role === 'source' && !task && current && main && path) {
+    let expected: Awaited<ReturnType<typeof readCenterState>>
+    try { expected = await readCenterState(path) } catch { return }
+    if (!isInitializedCenterLedger(main, expected)) return
     task = { revision, due: now() + retentionMs, identity: current, armed: false, done: false }
     await writeStateJson(directory, cleanupFile, task)
   }
@@ -86,21 +85,17 @@ export async function applyLedgerRetention(
         task = armed
       }
       if (path) {
+        for (const name of databaseNames) removeSqliteRebuildTemps(join(path, name))
         for (const name of [...ledgerFiles.slice(1), ...await readdir(path).then(names => names.filter(name =>
-          /^\.center\.sqlite\.[0-9a-f-]{36}\.tmp(?:-wal|-shm|-journal)?$/u.test(name)
-          || /^\.center-state\.json\.[0-9a-f-]{36}\.tmp$/u.test(name))), ledgerFiles[0]]) {
+          /^\.center-state\.json\.[0-9a-f-]{36}\.tmp$/u.test(name))), ledgerFiles[0], 'center-state.json']) {
           const target = join(path, name)
-          const stat = await lstat(target, { throwIfNoEntry: false })
-          if (name === ledgerFiles[0] && stat && await identity(target) !== task.identity) {
+          const fileIdentity = await identity(target)
+          if (name === ledgerFiles[0] && fileIdentity && fileIdentity !== task.identity) {
             throw new StateError('center_cleanup_failed')
           }
-          if (stat?.isFile()) await unlink(target)
-          else if (stat) throw new StateError('ledger_file_unprotected')
+          if (fileIdentity) await unlink(target)
           if (await lstat(target, { throwIfNoEntry: false })) throw new StateError('center_cleanup_failed')
         }
-        await unlink(join(path, 'center-state.json')).catch(error => {
-          if (!isRecord(error) || error.code !== 'ENOENT') throw error
-        })
       }
       const done = { ...task, done: true }
       await writeStateJson(directory, cleanupFile, done)

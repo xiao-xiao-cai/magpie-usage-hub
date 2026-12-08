@@ -45,9 +45,17 @@ const usageHubOptions = (() => {
   function dashboardSearch(raw) {
     const params = new URLSearchParams(typeof raw === 'string' ? raw : '')
     const filters = new URLSearchParams()
-    for (const [key, choices] of Object.entries({ view: ['overview', 'details'], period: ['today', '7d', '30d'],
-      via: ['through', 'conversation', 'reported', 'all'], metric: ['tokens', 'calls', 'cost'], bucket: ['hour', 'day'], chart: ['line'],
-    })) {
+    const views = ['overview', 'requests', 'sessions', 'context']
+    const view = views.includes(params.get('view')) ? params.get('view') : 'overview'
+    const choicesByKey = { view: views, period: ['today', '24h', '7d', '30d', '90d', 'all'] }
+    if (view === 'requests') Object.assign(choicesByKey, {
+      metric: ['tokens', 'cost', 'calls', 'speed', 'ttft', 'flow'], split: ['model', 'agent', 'device'],
+      bucket: ['hour', 'day', 'week'], chart: ['bars', 'line'], heat: ['tokens', 'calls', 'cost'],
+    })
+    if (view === 'sessions') Object.assign(choicesByKey, {
+      metric: ['tokens', 'output', 'calls', 'count', 'cost'], top: ['tokens', 'cost'], week: ['tokens', 'calls'],
+    })
+    for (const [key, choices] of Object.entries(choicesByKey)) {
       const value = params.get(key)
       if (choices.includes(value)) filters.set(key, value)
     }
@@ -60,7 +68,7 @@ const usageHubOptions = (() => {
     }
     const sourceId = params.get('sourceId')
     if (sourceId === 'local' || revision(sourceId)) filters.set('sourceId', sourceId)
-    for (const key of ['model', 'agent']) {
+    for (const key of view === 'overview' ? [] : view === 'sessions' ? ['agent'] : ['agent', 'model']) {
       const value = params.get(key)
       if (value !== null && value.length <= 512 && !/[\u0000-\u001f\u007f]/u.test(value)) filters.set(key, value)
     }
@@ -78,6 +86,26 @@ const usageHubOptions = (() => {
     } catch {
       return ''
     }
+  }
+
+  function desktopEntryLink(value) {
+    try {
+      const url = new URL(value)
+      const native = (url.protocol === 'http:' && url.host === 'wails.localhost')
+        || (url.protocol === 'wails:' && url.host === 'localhost')
+      if (!native || url.username || url.password || !/^\/_magpie\/plugin\/[a-f0-9]{32}\/index\.html$/u.test(url.pathname)) return ''
+      url.search = ''
+      url.hash = ''
+      return url.href
+    } catch { return '' }
+  }
+
+  function desktopSourceLink(current, port) {
+    const entry = desktopEntryLink(current)
+    if (!entry) return ''
+    const target = new URL(`http://127.0.0.1:${servicePort(port) ?? 3493}/?view=source-desktop`)
+    target.hash = new URLSearchParams({ entry }).toString()
+    return target.href
   }
 
   function gatewayUrl(value) {
@@ -248,9 +276,7 @@ const usageHubOptions = (() => {
 
   function currentOptions(value) {
     const saved = {}
-    const rawPort = value.servicePort
-    const servicePort = typeof rawPort === 'string' && /^[+-]?\d+$/u.test(rawPort.trim()) ? Number(rawPort) : rawPort
-    if (isPort(servicePort)) saved.servicePort = rawPort
+    if (servicePort(value.servicePort) !== undefined) saved.servicePort = value.servicePort
     if (!hasCurrentRole(value)) return saved
     saved.schema = 2
     saved.role = value.role
@@ -266,6 +292,11 @@ const usageHubOptions = (() => {
       saved.source = source
     }
     return saved
+  }
+
+  function servicePort(value) {
+    const port = typeof value === 'string' && /^[+-]?\d+$/u.test(value.trim()) ? Number(value) : value
+    return isPort(port) ? port : undefined
   }
 
   function fieldDifferences(expected, actual) {
@@ -370,6 +401,6 @@ const usageHubOptions = (() => {
   }
 
   return { FieldError, revision, createId, centerEnabled, dashboardSearch, dashboardTimestamp, pageServiceLink,
-    sourceFragment, settingsView, settingsPatch, listenerSettings, reportAddress, sourcePatch, roleOf, serviceStatus, createSession }
+    desktopEntryLink, desktopSourceLink, sourceFragment, settingsView, settingsPatch, listenerSettings, reportAddress, sourcePatch, roleOf, serviceStatus, createSession }
 })()
 if (typeof window !== 'undefined') window.usageHubOptions = usageHubOptions

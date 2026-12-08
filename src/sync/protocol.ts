@@ -1,7 +1,8 @@
 import { isRecord } from '../center/http.ts'
 import { readTimeZone } from '../center/time.ts'
-import { readSummary, readSummaryKey, summaryId, type Origin, type Summary, type SummaryKey } from './summary.ts'
+import { readSummary, readSummaryKey, summaryId, type Summary, type SummaryKey } from './summary.ts'
 import { readRuntimeSnapshot, type RuntimeSnapshot } from './runtime-snapshot.ts'
+import { readSessionActivity, type SessionActivitySnapshot } from './session-activity.ts'
 
 export const pageLimit = 500
 const summaryLimit = pageLimit * 2
@@ -12,6 +13,16 @@ export const ingestPaths = {
   pages: '/v1/usage-hub/pages',
   recovery: '/v1/usage-hub/recovery',
 } as const
+
+export const reportingProtocol = { min: 2, max: 2 } as const
+export const reportingProtocolHeaders = {
+  min: 'X-Magpie-Usage-Protocol-Min',
+  max: 'X-Magpie-Usage-Protocol-Max',
+  selected: 'X-Magpie-Usage-Protocol',
+} as const
+export type ReportingIssue = 'source_update_required' | 'center_update_required'
+type ReportingProtocolRange = { min: number; max: number }
+const legacyProtocol = 1
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
 const timestampPattern = /^\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u
@@ -36,11 +47,10 @@ export type Checkpoint = {
 export type RowChange = { rowKey: string; seq: number }
 export type UsageRow = RowChange & {
   t: string
-  origin: Origin
   agent: string
-  provider: string
   sessionKey: string | null
   model: string
+  sessionFile: boolean
   handedOn: boolean
   input: number
   output: number
@@ -52,7 +62,14 @@ export type UsageRow = RowChange & {
   status: number | null
   durationMs: number | null
   ttftMs: number | null
-  credits: number | null
+  firstTextMs: number | null
+  firstReasoningMs: number | null
+  flowMs: number | null
+  reasoningHidden: boolean
+  upBytes: number
+  downBytes: number
+  imageFilesSaved: number
+  compaction: boolean | null
   tries: number
   canceled: boolean
   failed: boolean
@@ -66,6 +83,7 @@ export type PageSubmission = {
   upserts: Summary[]
   removals: SummaryKey[]
   runtime?: RuntimeSnapshot
+  activity?: SessionActivitySnapshot | null
 }
 export type PageReceipt = { checkpoint: Checkpoint; upserted: number; removed: number }
 export type RecoveryReport = { sourceId: string; revision: string; reason: RecoveryReason }
@@ -76,6 +94,41 @@ export class ProtocolFailure extends Error {
 
 export class ReportingFailure extends Error {
   constructor(readonly code: string, readonly httpStatus?: number) { super(code) }
+}
+
+export function isReportingIssue(value: unknown): value is ReportingIssue {
+  return value === 'source_update_required' || value === 'center_update_required'
+}
+
+function readProtocolVersion(value: string | null): number {
+  const version = Number(value)
+  if (value === null || !/^[1-9][0-9]*$/u.test(value) || !isCount(version, 1)) {
+    throw new ProtocolFailure('invalid_reporting_protocol')
+  }
+  return version
+}
+
+export function readReportingProtocolRange(headers: Headers): ReportingProtocolRange {
+  const minHeader = headers.get(reportingProtocolHeaders.min)
+  const maxHeader = headers.get(reportingProtocolHeaders.max)
+  if (minHeader === null && maxHeader === null && !headers.has(reportingProtocolHeaders.selected)) {
+    return { min: legacyProtocol, max: legacyProtocol }
+  }
+  const min = readProtocolVersion(minHeader)
+  const max = readProtocolVersion(maxHeader)
+  if (min > max) throw new ProtocolFailure('invalid_reporting_protocol')
+  return { min, max }
+}
+
+export function readSelectedReportingProtocol(headers: Headers): number {
+  const value = headers.get(reportingProtocolHeaders.selected)
+  return value === null ? legacyProtocol : readProtocolVersion(value)
+}
+
+export function selectReportingProtocol(source: ReportingProtocolRange, center: ReportingProtocolRange): number {
+  if (source.max < center.min) throw new ProtocolFailure('source_update_required')
+  if (center.max < source.min) throw new ProtocolFailure('center_update_required')
+  return Math.min(source.max, center.max)
 }
 
 export function readRevision(value: unknown): string | null {
@@ -116,7 +169,7 @@ function onlyFields(value: Record<string, unknown>, fields: readonly string[]) {
 }
 
 export function readPageSubmission(value: unknown): PageSubmission {
-  if (!isRecord(value) || !onlyFields(value, ['sourceId', 'revision', 'nextCursor', 'hasMore', 'upserts', 'removals', 'runtime'])) {
+  if (!isRecord(value) || !onlyFields(value, ['sourceId', 'revision', 'nextCursor', 'hasMore', 'upserts', 'removals', 'runtime', 'activity'])) {
     throw new ProtocolFailure('invalid_page')
   }
   const sourceId = readSourceId(value.sourceId)
@@ -131,7 +184,10 @@ export function readPageSubmission(value: unknown): PageSubmission {
   const keys = new Set(changes.map(summaryId))
   if (keys.size !== changes.length) throw new ProtocolFailure('duplicate_page_change')
   const runtime = value.runtime === undefined ? undefined : readRuntimeSnapshot(value.runtime)
-  return { sourceId, revision, nextCursor, hasMore: value.hasMore, upserts, removals, ...(runtime ? { runtime } : {}) }
+  if (value.hasMore && value.activity !== undefined) throw new ProtocolFailure('invalid_page')
+  const activity = value.activity === undefined || value.activity === null ? value.activity : readSessionActivity(value.activity)
+  return { sourceId, revision, nextCursor, hasMore: value.hasMore, upserts, removals,
+    ...(runtime ? { runtime } : {}), ...(activity === undefined ? {} : { activity }) }
 }
 
 export function readRecoveryReport(value: unknown): RecoveryReport {
@@ -144,7 +200,8 @@ export function readRecoveryReport(value: unknown): RecoveryReport {
 }
 
 export function readCheckpoint(value: unknown): Checkpoint {
-  if (!isRecord(value)) throw new ProtocolFailure('invalid_checkpoint')
+  if (!isRecord(value) || !onlyFields(value, ['centerId', 'sourceId', 'revision', 'receiptRevision', 'cursor', 'generation',
+    'timeZone', 'phase', 'hasMore', 'lastSyncedAt'])) throw new ProtocolFailure('invalid_checkpoint')
   const centerId = readRevision(value.centerId)
   const sourceId = readSourceId(value.sourceId)
   const revision = readRevision(value.revision)
@@ -161,7 +218,7 @@ export function readCheckpoint(value: unknown): Checkpoint {
 }
 
 export function readPageReceipt(value: unknown, page: PageSubmission): PageReceipt {
-  if (!isRecord(value) || !isCount(value.upserted, 0, page.upserts.length)
+  if (!isRecord(value) || !onlyFields(value, ['checkpoint', 'upserted', 'removed']) || !isCount(value.upserted, 0, page.upserts.length)
     || !isCount(value.removed, 0, page.removals.length)) throw new ProtocolFailure('invalid_page_receipt')
   const checkpoint = readCheckpoint(value.checkpoint)
   if (checkpoint.revision === page.revision || checkpoint.receiptRevision !== page.revision || checkpoint.sourceId !== page.sourceId

@@ -15,8 +15,10 @@
   const refresh = element('refresh-source-config')
   const reportState = element('source-report-state')
   const servicePage = document.body.hasAttribute('data-source-service')
+  const desktopPage = document.body.hasAttribute('data-source-desktop')
   const pageToken = document.querySelector('meta[name="usage-enrollment-token"]')?.content
-  const entryPage = servicePage ? '../../index.html' : 'index.html'
+  const entryPage = desktopPage ? options.desktopEntryLink(new URLSearchParams(location.hash.slice(1)).get('entry'))
+    : servicePage ? '../../index.html' : 'index.html'
   // The role save may have happened in the previous iframe document less than a second ago.
   const firstSourceWriteAt = performance.now() + 1000
   const enrollmentMessages = {
@@ -27,7 +29,15 @@
     enrollment_session_expired: 'The page connection has expired. Reopen source setup and try again.',
     enrollment_busy: 'Another enrollment is in progress. Try again shortly.',
     enrollment_storage_unavailable: 'Could not save local enrollment settings. Check permissions for the Magpie configuration directory.',
+    source_update_required: 'The reporting protocol is incompatible. Keep the existing settings and update Usage Hub on the source device.',
+    center_update_required: 'The reporting protocol is incompatible. Keep the existing settings and update Usage Hub on the hub.',
   }
+  const upgradeLabels = new Map([
+    ['source_update_required', 'Source plugin update required'],
+    ['center_update_required', 'Hub plugin update required'],
+  ])
+  const aggregateFailures = new Set(['aggregate_unprotected', 'aggregate_version_unsupported', 'aggregate_invalid', 'aggregate_rebuild_failed'])
+  const stateFailures = new Set(['state_read_failed', 'state_write_failed', 'state_invalid', 'state_directory_unavailable', 'state_directory_unprotected'])
   let saved
   let service
   let read = 0
@@ -45,7 +55,7 @@
     for (const radio of roleChoices) {
       radio.disabled = sessionBusy || warningPending || savePending
     }
-    input.readOnly = warningPending
+    input.readOnly = warningPending || savePending
     refresh.disabled = sessionBusy || warningPending
   }
 
@@ -85,6 +95,11 @@
 
   function showReportState(status) {
     const issue = status.failure?.code
+    if (upgradeLabels.has(issue)) return report(() => t(upgradeLabels.get(issue)), 'error', () => t(enrollmentMessages[issue]))
+    if (aggregateFailures.has(issue)) return report(() => t('Local summary database unavailable'), 'error',
+      () => t('Keep the existing data and check the local summary database, plugin version, and state directory permissions.'))
+    if (stateFailures.has(issue)) return report(() => t('Local state unavailable'), 'error',
+      () => t('Keep the existing settings and data. Check the plugin state directory and its permissions.'))
     if (issue === 'source_pending_approval') return report(() => t('Waiting for hub approval'), 'pending', () => t('Approve enrollment in Sources on the hub.'))
     if (issue === 'source_paused' || (!issue && status.syncPhase === 'paused')) return report(() => t('Paused by the hub'), '', () => t('Resume reporting in Sources on the hub.'))
     if (issue === 'source_recovery_required' || (!issue && status.syncPhase === 'recovery_required')) {
@@ -112,7 +127,7 @@
     report(() => t('Reporting…'), 'pending')
   }
 
-  async function showStatus() {
+  async function showStatus(waitingForAdoption = false) {
     if (!servicePage || sourcePanel.hidden || options.roleOf(saved) !== 'source') return
     const current = ++read
     try {
@@ -128,7 +143,8 @@
       message('source-report-cleanup', cleanup)
       if (status.role !== 'source' || status.appliedRevision !== saved.configRevision) {
         if (status.loadedRevision === saved.configRevision && ['blocked', 'retrying'].includes(status.phase)) {
-          if (status.failure?.stage === 'source') showReportState(status)
+          const issue = status.failure?.code
+          if (status.failure?.stage === 'source' || upgradeLabels.has(issue) || aggregateFailures.has(issue) || stateFailures.has(issue)) showReportState(status)
           else report(() => t('The background worker is not ready'), 'error', () => t('Check the plugin logs.'))
         } else {
           report(() => t('Waiting for settings to take effect'), 'pending', status.centerAddress ? () => t('The address and times reflect the settings still in use.') : '')
@@ -139,6 +155,7 @@
     } catch (error) {
       if (current !== read || sourcePanel.hidden) return
       statusExpired = error.message === 'enrollment_session_expired'
+      if (waitingForAdoption && !statusExpired) return
       report(() => t('Status unavailable'), 'error', statusExpired && input.value
         ? () => t('The page connection has expired. Keep the enrollment code and reopen the plugin page.')
         : element('source-report-address').textContent !== '—' ? () => t('Showing the last known address and times. Refresh the status.') : () => t('Refresh the status.'))
@@ -158,7 +175,7 @@
         if (current === previewRead) text('source-preview-address', centerAddress)
       } catch (error) {
         if (current !== previewRead) return
-        text('source-preview-address', error.message === 'enrollment_invalid' ? () => t('Check the enrollment code') : () => t('Preview unavailable'))
+        text('source-preview-address', () => t(upgradeLabels.get(error.message) ?? (error.message === 'enrollment_invalid' ? 'Check the enrollment code' : 'Preview unavailable')))
       }
     }, 200)
   }
@@ -175,6 +192,14 @@
     const feedback = choosing ? 'role-feedback' : 'source-feedback'
     if (state.result === 'writing') message(feedback, choosing ? () => t('Saving the role…') : () => t('Saving settings…'))
     if (state.result === 'confirmed') {
+      if (servicePage && !choosing && options.roleOf(saved) === 'source') {
+        input.value = ''
+        previewAddress()
+        message('source-feedback', '')
+        report(() => t('Waiting for settings to take effect'), 'pending')
+        void observeAdoption(true)
+        return
+      }
       location.replace(servicePage ? new URL('?view=source', service).href : 'index.html')
       return
     }
@@ -212,9 +237,12 @@
       location.replace(entryPage)
       return
     }
-    if (!choosing && !servicePage && service && role === 'source') {
-      location.replace(new URL('?view=source', service).href)
-      return
+    if (!choosing && !servicePage && role === 'source') {
+      const target = service ? new URL('?view=source', service).href : options.desktopSourceLink(location.href, saved.servicePort)
+      if (target) {
+        location.replace(target)
+        return
+      }
     }
     const showSource = !choosing && role === 'source'
     rolePanel.hidden = !choosing
@@ -229,7 +257,7 @@
           element(id).hidden = !servicePage
         }
         if (servicePage) void observeAdoption()
-        else message('source-feedback', () => t('Open Magpie Web on the source device to configure enrollment or check reporting.'))
+        else message('source-feedback', () => t('Source setup is unavailable. Reopen the plugin page.'))
       }
       return
     }
@@ -244,11 +272,11 @@
     }
   }
 
-  async function observeAdoption() {
+  async function observeAdoption(waitingForAdoption = false) {
     for (const delay of [0, 600, 1200, 2000]) {
       if (delay) await new Promise(resolve => setTimeout(resolve, delay))
       if (sourcePanel.hidden) return
-      await showStatus()
+      await showStatus(waitingForAdoption && delay !== 2000)
     }
   }
 
@@ -314,7 +342,7 @@
     const code = input.value.trim()
     if (!/^muh1\.[\w-]+$/.test(code)) {
       input.setAttribute('aria-invalid', 'true')
-      message('source-feedback', enrollmentMessages.enrollment_invalid)
+      message('source-feedback', () => t(enrollmentMessages.enrollment_invalid))
       input.focus()
       return
     }

@@ -3,8 +3,8 @@ const hourMs = 60 * minuteMs
 const dayMs = 24 * hourMs
 
 export type Range = { from: number; to: number }
-export type Bucket = 'hour' | 'day'
-export type Period = 'today' | '7d' | '30d'
+export type Bucket = 'hour' | 'day' | 'week'
+export type Period = 'today' | '24h' | '7d' | '30d' | '90d' | 'all' | 'custom'
 
 export function readTimeZone(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 64 || !/^[A-Za-z][\w+-]*(?:\/[\w+-]+)*$/u.test(value)) return null
@@ -34,16 +34,18 @@ function newOffsetAt(formatter: Intl.DateTimeFormat, lower: number, upper: numbe
 }
 
 function nextBoundary(formatter: Intl.DateTimeFormat, start: number, grain: Bucket): number {
-  const unit = grain === 'hour' ? hourMs : dayMs
+  const unit = grain === 'hour' ? hourMs : grain === 'day' ? dayMs : 7 * dayMs
+  // The Unix epoch falls on a Thursday.
+  const shift = grain === 'week' ? 3 * dayMs : 0
   let instant = start
   for (;;) {
     const offset = offsetAt(formatter, instant)
-    const wallBucket = Math.floor((instant + offset) / unit)
-    const boundary = (wallBucket + 1) * unit - offset
+    const wallBucket = Math.floor((instant + offset + shift) / unit)
+    const boundary = (wallBucket + 1) * unit - offset - shift
     if (offsetAt(formatter, boundary) === offset) return boundary
 
     const change = newOffsetAt(formatter, instant, boundary, offset)
-    if (grain === 'hour' || Math.floor((change + offsetAt(formatter, change)) / unit) !== wallBucket) return change
+    if (grain === 'hour' || Math.floor((change + offsetAt(formatter, change) + shift) / unit) !== wallBucket) return change
     instant = change
   }
 }
@@ -51,35 +53,59 @@ function nextBoundary(formatter: Intl.DateTimeFormat, start: number, grain: Buck
 export function createCalendar(timeZone: string) {
   const formatter = new Intl.DateTimeFormat('en', { timeZone, timeZoneName: 'longOffset' })
   const wallTime = (instant: number) => instant + offsetAt(formatter, instant)
+  const hourStart = (instant: number): number => {
+    const offset = offsetAt(formatter, instant)
+    const boundary = Math.floor((instant + offset) / hourMs) * hourMs - offset
+    return offsetAt(formatter, boundary) === offset ? boundary : newOffsetAt(formatter, boundary, instant, offsetAt(formatter, boundary))
+  }
+  const dayNumber = (instant: number) => Math.floor(wallTime(instant) / dayMs)
+  function dayStart(day: number): number {
+    let from = (day - 2) * dayMs
+    while (dayNumber(from) < day) from = nextBoundary(formatter, from, 'day')
+    return from
+  }
+  function split(range: Range, bucket: Bucket): Range[] {
+    const intervals: Range[] = []
+    for (let from = range.from; from < range.to;) {
+      const to = Math.min(nextBoundary(formatter, from, bucket), range.to)
+      intervals.push({ from, to })
+      from = to
+    }
+    return intervals
+  }
 
   return {
     isHourBoundary(instant: number): boolean {
       return wallTime(instant) % hourMs === 0
     },
-    hourStart(instant: number): number {
-      const offset = offsetAt(formatter, instant)
-      const boundary = Math.floor((instant + offset) / hourMs) * hourMs - offset
-      return offsetAt(formatter, boundary) === offset ? boundary : newOffsetAt(formatter, boundary, instant, offsetAt(formatter, boundary))
-    },
-    period(period: Period, now: number): Range {
-      const days = period === '7d' ? 7 : period === '30d' ? 30 : 1
-      const firstDay = Math.floor(wallTime(now) / dayMs) - (days - 1)
-      let from = (firstDay - 2) * dayMs
-      while (Math.floor(wallTime(from) / dayMs) < firstDay) from = nextBoundary(formatter, from, 'day')
-      return { from, to: now }
+    hourStart,
+    period(period: Exclude<Period, 'custom'>, now: number, firstHour?: number | null): Range {
+      // Include the current bucket even at an exact hour boundary.
+      const to = Math.max(now, hourStart(now) + 1)
+      if (period === '24h') {
+        let from = hourStart(now)
+        for (let index = 0; index < 23; index++) from = hourStart(from - 1)
+        return { from, to }
+      }
+      if (period === 'all' && firstHour != null && firstHour < to) return { from: firstHour, to }
+      const days = period === '7d' ? 7 : period === '30d' ? 30 : period === '90d' ? 90 : 1
+      return { from: dayStart(dayNumber(now) - (days - 1)), to }
     },
     buckets(range: Range, bucket: Bucket): Range[] | null {
-      const maxDays = bucket === 'hour' ? 31 : 366
+      const maxDays = bucket === 'hour' ? 31 : bucket === 'day' ? 366 : 100 * 366
       if (range.to - range.from > (maxDays + 2) * dayMs || wallTime(range.to) - wallTime(range.from) > maxDays * dayMs) {
         return null
       }
-      const intervals: Range[] = []
-      for (let from = range.from; from < range.to;) {
-        const to = Math.min(nextBoundary(formatter, from, bucket), range.to)
-        intervals.push({ from, to })
-        from = to
-      }
-      return intervals
+      return split(range, bucket)
+    },
+    heatmap(now: number) {
+      const today = dayNumber(now)
+      const weekday = (new Date(wallTime(now)).getUTCDay() + 6) % 7
+      const range = { from: dayStart(today - weekday - 52 * 7), to: Math.max(now, hourStart(now) + 1) }
+      return { range, days: split(range, 'day') }
+    },
+    date(instant: number): string {
+      return new Date(wallTime(instant)).toISOString().slice(0, 10)
     },
     weekHour(instant: number) {
       const local = new Date(wallTime(instant))

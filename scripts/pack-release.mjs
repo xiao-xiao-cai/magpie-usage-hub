@@ -19,7 +19,7 @@ import { extractReleaseNotes } from './release-notes.mjs';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const output = resolve(root, 'dist/release');
 const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const { name, version, description, keywords, repository, type, exports, magpie } = manifest;
+const { name, version, description, keywords, repository, type, exports, magpie, dependencies } = manifest;
 assert.equal(name, 'magpie-usage-hub');
 assert.match(version, /^\d+\.\d+\.\d+$/);
 assert.equal(repository.url, 'git+https://github.com/xiao-xiao-cai/magpie-usage-hub.git');
@@ -30,10 +30,21 @@ function runtimeFiles(directory, extension) {
   return readdirSync(join(root, directory), { withFileTypes: true }).flatMap((entry) => {
     const path = `${directory}/${entry.name}`;
     assert(!entry.name.startsWith('.'), `Unexpected runtime path: ${path}`);
+    if (path === 'src/state/migrations') return [];
     if (entry.isDirectory()) return runtimeFiles(path, extension);
     assert(entry.isFile() && extension.test(path), `Unexpected runtime file: ${path}`);
     return path;
   });
+}
+
+function migrationFiles(directory) {
+  const journal = `${directory}/meta/_journal.json`;
+  const { entries } = JSON.parse(readFileSync(join(root, journal), 'utf8'));
+  assert(entries.length, `Empty migration journal: ${journal}`);
+  return [journal, ...entries.map(({ tag }) => {
+    assert.match(tag, /^[^/\\]+$/);
+    return `${directory}/${tag}.sql`;
+  })];
 }
 
 const files = [
@@ -42,6 +53,8 @@ const files = [
   'README.md',
   'server.ts',
   ...runtimeFiles('src', /(?<!\.d)\.ts$/),
+  ...migrationFiles('src/state/migrations/center'),
+  ...migrationFiles('src/state/migrations/aggregate'),
   ...runtimeFiles('page', /\.(css|html|js)$/),
   ...runtimeFiles('ui', /\.(css|html|js)$/),
 ].sort();
@@ -62,7 +75,7 @@ try {
     copyFileSync(join(root, path), destination);
   }
   writeFileSync(join(stage, 'package.json'), `${JSON.stringify({
-    name, version, description, keywords, repository, license: 'MIT', type, exports, magpie,
+    name, version, description, keywords, repository, license: 'MIT', type, exports, magpie, dependencies,
   }, null, 2)}\n`);
   const npmPack = (...args) => JSON.parse(execFileSync(process.execPath,
     [npm, 'pack', '--ignore-scripts', '--json', ...args], { cwd: stage, encoding: 'utf8' }))[0];

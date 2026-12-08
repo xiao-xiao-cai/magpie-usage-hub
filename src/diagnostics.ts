@@ -120,6 +120,12 @@ const assets = new Map([
 ])
 const dashboardAssets = new Map([
   ['/dashboard/format.js', ['dashboard/format.js', 'text/javascript; charset=utf-8']],
+  ['/dashboard/controls.js', ['dashboard/controls.js', 'text/javascript; charset=utf-8']],
+  ['/dashboard/charts.js', ['dashboard/charts.js', 'text/javascript; charset=utf-8']],
+  ['/dashboard/overview.js', ['dashboard/overview.js', 'text/javascript; charset=utf-8']],
+  ['/dashboard/requests.js', ['dashboard/requests.js', 'text/javascript; charset=utf-8']],
+  ['/dashboard/sessions.js', ['dashboard/sessions.js', 'text/javascript; charset=utf-8']],
+  ['/dashboard/context.js', ['dashboard/context.js', 'text/javascript; charset=utf-8']],
   ['/dashboard/dashboard.js', ['dashboard/dashboard.js', 'text/javascript; charset=utf-8']],
   ['/dashboard/dashboard.css', ['dashboard/dashboard.css', 'text/css; charset=utf-8']],
 ])
@@ -128,7 +134,7 @@ const sourceAssets = new Map([
     .map(path => [path, assets.get(path)!] as const),
 ])
 const displayPath = '/api/usage-display'
-const queryPaths = new Set(['/api/usage', '/api/usage/sessions', displayPath])
+const queryPaths = new Set(['/api/usage', '/api/usage/sessions', '/api/usage/hours', '/api/usage/heatmap', displayPath])
 const entryParameters = new Set(['back', 'revision', 'role', 'view'])
 const adminHeader = 'X-Magpie-Usage-Admin'
 const enrollmentHeader = 'X-Magpie-Usage-Enrollment'
@@ -218,7 +224,7 @@ async function configurationPage(token: string): Promise<string> {
 
 function useServiceBridge(template: string): string {
   return template.replace('  <script defer src="_magpie/bridge.js"></script>\n', '')
-    .replace('<script defer src="i18n.js"></script>', '<script defer src="i18n.js"></script>\n  <script defer src="host.js"></script>')
+    .replace('<script defer src="options.js"></script>', '<script defer src="options.js"></script>\n  <script defer src="host.js"></script>')
 }
 
 export function serveDiagnostics(
@@ -311,11 +317,18 @@ export function serveDiagnostics(
         return new Response(useServiceBridge(template).replace('<body>', '<body data-center-setup-service>')
           .replace('</head>', `<meta name="usage-admin-token" content="${adminToken}">\n</head>`), { headers })
       }
-      if (path === '/' && entryView === 'source') {
+      if (path === '/' && (entryView === 'source' || entryView === 'source-desktop')) {
         headers.delete('Access-Control-Allow-Origin')
         headers.set('Content-Type', 'text/html; charset=utf-8')
+        const desktop = entryView === 'source-desktop'
+        if (desktop) {
+          const local = `http://127.0.0.1:${server.port}`
+          headers.set('Content-Security-Policy', `sandbox allow-scripts; default-src 'none'; script-src ${local}; style-src ${local}; connect-src ${local}; base-uri 'none'; form-action 'none'; frame-ancestors http://wails.localhost wails://localhost`)
+        } else {
+          headers.set('Content-Security-Policy', `${headers.get('Content-Security-Policy')}; frame-ancestors 'self'`)
+        }
         const template = await Bun.file(new URL('../page/index.html', import.meta.url)).text()
-        return new Response(useServiceBridge(template).replace('<body>', '<body data-source-service>')
+        return new Response(useServiceBridge(template).replace('<body>', desktop ? '<body data-source-service data-source-desktop>' : '<body data-source-service>')
           .replace('</head>', `<meta name="usage-enrollment-token" content="${enrollment ? sourcePageToken : ''}">\n</head>`)
           .replace('src="entry.js"', 'src="source-entry.js"'), { headers })
       }

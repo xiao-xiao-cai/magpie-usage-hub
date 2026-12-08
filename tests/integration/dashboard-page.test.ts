@@ -1,32 +1,116 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
+import { createCalendar } from '../../src/center/time.ts'
+import { publicTotals } from '../../src/center/dashboard-usage.ts'
+import { addTotals, emptyTotals, speedStats, usageTotals, type Totals } from '../../src/sync/summary.ts'
+import type { UsageRow } from '../../src/sync/protocol.ts'
 
-const localization = [readFileSync(new URL('../../page/messages.js', import.meta.url), 'utf8'), readFileSync(new URL('../../page/i18n.js', import.meta.url), 'utf8')].join('\n;')
+const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8')
+const localization = ['page/messages.js', 'page/i18n.js'].map(read).join('\n;')
 const navigator = { language: 'zh-CN', languages: ['zh-CN'] }
-const format = readFileSync(new URL('../../ui/dashboard/format.js', import.meta.url), 'utf8')
-const dashboard = readFileSync(new URL('../../ui/dashboard/dashboard.js', import.meta.url), 'utf8')
-const host = readFileSync(new URL('../../ui/host.js', import.meta.url), 'utf8')
-const diagnostics = readFileSync(new URL('../../ui/status.js', import.meta.url), 'utf8')
-const options = readFileSync(new URL('../../page/options.js', import.meta.url), 'utf8')
+const diagnostics = read('ui/status.js')
+const options = read('page/options.js')
+const dashboardHtml = read('ui/dashboard/index.html')
+const scripts = Array.from(dashboardHtml.matchAll(/<script defer src="([^"]+)"/gu), ([, src]) => {
+  if (!src.startsWith('../')) return read(`ui/dashboard/${src}`)
+  const name = src.slice(3)
+  return read(`${['host.js', 'segmented.js'].includes(name) ? 'ui' : 'page'}/${name}`)
+}).join('\n;')
 const queryToken = 'e'.repeat(64)
 const observedAt = '2026-11-27T10:00:00.000Z'
 const range = { from: '2026-11-27T00:00:00.000Z', to: '2026-11-27T02:00:00.000Z', timeZone: 'Asia/Shanghai' }
-const totals = { calls: 2, input: 11, output: 12, cacheRead: 4, cacheWrite: 3, reasoning: 2, cost: 0.001, priced: 1, unpriced: 1, cacheUnknownCalls: 1 }
-const empty = { calls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, cost: 0, priced: 0, unpriced: 0, cacheUnknownCalls: 0 }
 const middle = '2026-11-27T01:00:00.000Z'
-const buckets = [{ from: range.from, to: middle, totals }, { from: middle, to: range.to, totals }]
-const local = { id: 'local', name: '中心本机', transport: 'local', freshness: 'current', lastSyncedAt: observedAt, hasPublishedData: true,
-  coverage: { from: range.from, to: range.to }, totals, buckets, models: [{ model: '', totals }], gap: null }
-const windows = { ...local, id: '01ed2b80-c848-48f1-b7a2-5852505416d5', name: 'Windows 合成来源', transport: 'push',
-  lastPageAt: observedAt }
-const waiting = { ...windows, freshness: 'new', hasPublishedData: false, totals: empty, buckets: [], models: [] }
-const moment = '2026-11-27T08:00:00+08:00'
-const row = { sourceId: windows.id, title: '合成会话', agent: 'fixture-agent', models: ['sample'], first: moment, last: moment,
-  totals: { ...empty, calls: 1, input: 1, cacheRead: 11, unpriced: 1 } }
+const intervals = [{ from: range.from, to: middle }, { from: middle, to: range.to }]
+const remoteId = '01ed2b80-c848-48f1-b7a2-5852505416d5'
+const waitingId = '01ed2b80-c848-48f1-b7a2-5852505416d6'
+const local = { id: 'local', name: 'Fixture hub', transport: 'local', freshness: 'current', lastSyncedAt: observedAt,
+  hasPublishedData: true, coverage: { from: range.from, to: range.to }, gap: null,
+  runtime: { sampledAt: observedAt, capacity: { requests: 0, waiting: 0 }, modelCount: 7, providerCount: 2 } }
+const windows = { ...local, id: remoteId, name: 'Windows fixture', transport: 'push', freshness: 'offline',
+  coverage: { from: middle, to: range.to }, runtime: { ...local.runtime, capacity: null, modelCount: null, providerCount: null } }
+const waiting = { ...windows, id: waitingId, name: 'Waiting device', freshness: 'new', hasPublishedData: false, coverage: null, runtime: null }
+const devices = [local, windows, waiting]
+const facets = { sources: devices.map(({ id, name }) => ({ id, name })), agents: ['claude', 'codex'], models: ['claude-sonnet-4-6', 'gpt-5', 'gpt-5-mini'] }
+const empty = publicTotals(emptyTotals())
 
-function pricedSession(input: number, cost: number | null) {
-  return { ...row, totals: { ...row.totals, input, cost: cost ?? 0, priced: Number(cost !== null), unpriced: Number(cost === null) } }
+function contribution(values: Partial<UsageRow>): Totals {
+  return usageTotals({ rowKey: 'a'.repeat(64), seq: 1, t: range.from, agent: 'codex', model: 'gpt-5', sessionKey: null,
+    sessionFile: false, handedOn: false, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: 0, cacheUnknown: false,
+    cost: null, status: 200, durationMs: null, ttftMs: null, firstTextMs: null, firstReasoningMs: null, flowMs: null,
+    reasoningHidden: false, upBytes: 0, downBytes: 0, imageFilesSaved: 0, compaction: null, tries: 1, failed: false, canceled: false, ...values })
+}
+
+type Hour = { sourceId: string; agent: string; model: string; index: number; totals: Totals }
+const hours: Hour[] = [
+  { sourceId: 'local', agent: 'codex', model: 'gpt-5', index: 0, totals: contribution({ input: 11, output: 120, cacheRead: 4, cacheWrite: 3,
+    cost: 0.001, durationMs: 5000, ttftMs: 1000, upBytes: 1200, downBytes: 2000, compaction: false }) },
+  { sourceId: 'local', agent: 'codex', model: 'gpt-5', index: 0, totals: contribution({ input: 10, output: 10, reasoning: 2, cacheUnknown: true, compaction: false }) },
+  { sourceId: 'local', agent: 'codex', model: 'gpt-5-mini', index: 1, totals: contribution({ input: 20, output: 140,
+    cost: 0, durationMs: 3000, ttftMs: 1000, compaction: false, upBytes: 100, downBytes: 200 }) },
+  { sourceId: remoteId, agent: 'claude', model: 'claude-sonnet-4-6', index: 1, totals: contribution({ agent: 'claude', input: 30, output: 2000,
+    cacheUnknown: true, cost: 0.1, sessionFile: true, durationMs: 20_000, reasoning: 100 }) },
+  { sourceId: remoteId, agent: 'claude', model: 'claude-sonnet-4-6', index: 1, totals: contribution({ agent: 'claude', input: 10, output: 100,
+    cacheUnknown: true, ttftMs: 2000 }) },
+]
+
+function measure(rows: Hour[]) {
+  const total = emptyTotals()
+  for (const row of rows) addTotals(total, row.totals)
+  return { totals: publicTotals(total), speed: speedStats(total) }
+}
+function tokens(value: typeof empty) { return value.input + value.output + value.cacheRead + value.cacheWrite }
+function groups(rows: Hour[]) {
+  const grouped = (dimension: 'agent' | 'model') => [...new Set(rows.map(row => row[dimension]))].map(name => ({ name,
+    ...measure(rows.filter(row => row[dimension] === name)) }))
+  return { ...measure(rows), agents: grouped('agent'), models: grouped('model').map(({ name, ...values }) => ({ model: name, ...values })) }
+}
+function trend(rows: Hour[]) {
+  return intervals.map((interval, index) => ({ ...interval, ...groups(rows.filter(row => row.index === index)) }))
+}
+
+type Filters = { sourceId?: string; agent?: string; model?: string }
+function usageData(filters: Filters = {}) {
+  const sourceRows = hours.filter(row => !filters.sourceId || row.sourceId === filters.sourceId)
+  const selected = sourceRows.filter(row => (!filters.agent || row.agent === filters.agent) && (!filters.model || row.model === filters.model))
+  const unique = (field: 'agent' | 'model', other: 'agent' | 'model') => [...new Set(sourceRows.filter(row => !filters[other] || row[other] === filters[other]).map(row => row[field]))].sort()
+  return { range, grain: 'hour', ...groups(selected), buckets: trend(selected), heatmap: [],
+    facets: { sources: facets.sources, agents: unique('agent', 'model'), models: unique('model', 'agent') },
+    sources: devices.filter(device => !filters.sourceId || device.id === filters.sourceId).map(device => {
+      const data = selected.filter(row => row.sourceId === device.id)
+      return { ...device, ...groups(data), buckets: device.hasPublishedData ? trend(data) : [], heatmap: [] }
+    }) }
+}
+
+function pricedSession(input: number, cost: number | null, values: Partial<typeof empty> = {}) {
+  return { sourceId: remoteId, title: null as string | null, agent: 'claude', models: ['claude-sonnet-4-6'], first: range.from, last: middle,
+    totals: { ...empty, calls: 1, input, cost: cost ?? 0, priced: Number(cost !== null), unpriced: Number(cost === null), ...values } }
+}
+const sessionRows = [pricedSession(12, 0, { output: 2, cacheRead: 4, cacheWrite: 2 }), pricedSession(50, null)]
+function sessionData(rows = sessionRows, filters: Filters = {}) {
+  const data = usageData(filters)
+  return { range, facets: { sources: facets.sources, agents: facets.agents }, rows, nextPage: 'session-cursor', summary: {
+    count: rows.length, totals: data.totals, grain: 'hour', buckets: data.buckets.map((bucket, index) => ({ ...bucket, count: index + 1 })),
+    agents: data.agents.map(({ name, totals }, index) => ({ agent: name, count: index + 1, totals })), models: data.models,
+    heatmap: [{ slot: 15, tokens: 900, calls: 2 }, { slot: 16, tokens: 100, calls: 10 }],
+    top: { tokens: rows.length ? [rows.at(-1)!, rows[0]] : [], cost: rows.filter(row => row.totals.priced > 0) },
+    activity: filters.agent ? { activeSeconds: null, projectCount: null, coveredSources: 0, totalSources: 3, sampledAt: null }
+      : { activeSeconds: 0, projectCount: 0, coveredSources: 2, totalSources: 3, sampledAt: observedAt },
+  } }
+}
+function hourlyData(nextPage: string | null = 'hour-cursor', index = 0) {
+  const row = hours[index]
+  const matching = hours.filter(item => item.index === row.index && item.sourceId === row.sourceId && item.agent === row.agent && item.model === row.model)
+  return { range, nextPage, rows: [{ sourceId: row.sourceId, agent: row.agent, model: row.model, ...intervals[row.index], ...measure(matching) }] }
+}
+function yearData() {
+  const calendar = createCalendar(range.timeZone)
+  const year = calendar.heatmap(Date.parse(observedAt))
+  return { range: { from: new Date(year.range.from).toISOString(), to: new Date(year.range.to).toISOString(), timeZone: range.timeZone },
+    days: year.days.map(({ from, to }, index) => {
+      const totals = index === 0 ? { ...empty, input: 100, calls: 1, priced: 1 } : index === 1 ? { ...empty, input: 25, calls: 5, unpriced: 1 } : empty
+      return { date: calendar.date(from), from: calendar.format(from), to: calendar.format(to), totals, tokens: tokens(totals), calls: totals.calls }
+    }) }
 }
 
 class Control extends EventTarget {
@@ -36,997 +120,869 @@ class Control extends EventTarget {
   hidden = false
   disabled = false
   value = ''
-  textContent = ''
   href = ''
   dateTime = ''
+  title = ''
+  content = ''
+  lang = ''
   tabIndex = -1
+  checked = false
+  scrollLeft = 0
+  scrollTop = 0
+  clientWidth = 390
+  clientHeight = 900
   children: Control[] = []
+  parentElement: Control | null = null
   attributes = new Map<string, string>()
-  classList = { add() {}, remove() {} }
-  style = { left: '', top: '', width: '', height: '', maxWidth: '', maxHeight: '', setProperty() {} }
+  private ownText = ''
+  private styles = new Map<string, string>()
+  private dataKey(name: string) { return name.slice(5).replace(/-([a-z])/gu, (_, letter: string) => letter.toUpperCase()) }
+  classList = {
+    contains: (name: string) => this.className.split(/\s+/u).includes(name),
+    add: (...names: string[]) => { this.className = [...new Set([...this.className.split(/\s+/u).filter(Boolean), ...names])].join(' ') },
+    remove: (...names: string[]) => { this.className = this.className.split(/\s+/u).filter(name => !names.includes(name)).join(' ') },
+  }
+  style = { left: '', right: '', top: '', bottom: '', width: '', height: '', maxWidth: '', maxHeight: '', transform: '', gridArea: '', backgroundColor: '',
+    setProperty: (name: string, value: string) => this.styles.set(name, value), removeProperty: (name: string) => this.styles.delete(name),
+    getPropertyValue: (name: string) => this.styles.get(name) ?? '' }
   onFocus?: (control: Control) => void
+  constructor(readonly tag = 'div') { super(); if (['button', 'a', 'input'].includes(tag)) this.tabIndex = 0 }
   get firstElementChild() { return this.children[0] ?? null }
-  append(...children: Control[]) { this.children.push(...children) }
-  replaceChildren(...children: Control[]) { this.children = children }
-  setAttribute(name: string, value: string) { this.attributes.set(name, value) }
-  getAttribute(name: string) { return this.attributes.get(name) ?? null }
-  removeAttribute(name: string) { this.attributes.delete(name) }
-  toggleAttribute(name: string, enabled: boolean) {
-    if (enabled) this.setAttribute(name, '')
-    else this.removeAttribute(name)
-  }
-  focus() { this.onFocus?.(this) }
-  contains(target: Control): boolean { return target === this || this.children.some(child => child.contains(target)) }
-  querySelector(selector: string): Control | null {
-    for (const child of this.children) {
-      if (child.className.split(' ').includes(selector.slice(1))) return child
-      const match = child.querySelector(selector)
-      if (match) return match
+  get textContent(): string { return this.ownText + this.children.map(child => child.textContent).join('') }
+  set textContent(value: string) { this.replaceChildren(); this.ownText = String(value ?? '') }
+  appendText(value: string) { this.ownText += value }
+  append(...children: Control[]) {
+    for (const child of children) {
+      if (child.parentElement) child.parentElement.children = child.parentElement.children.filter(item => item !== child)
+      child.parentElement = this
+      this.children.push(child)
     }
-    return null
   }
-  get offsetWidth() { return 300 }
-  get offsetHeight() { return 24 }
+  prepend(child: Control) { this.append(child); this.children.unshift(this.children.pop()!) }
+  replaceChildren(...children: Control[]) {
+    for (const child of this.children) child.parentElement = null
+    this.children = []
+    this.ownText = ''
+    this.append(...children)
+  }
+  setAttribute(name: string, value: string) {
+    value = String(value)
+    this.attributes.set(name, value)
+    if (name.startsWith('data-')) this.dataset[this.dataKey(name)] = value
+    if (name === 'id') this.id = value
+    if (name === 'class') this.className = value
+    if (name === 'hidden') this.hidden = true
+    if (name === 'disabled') this.disabled = true
+    if (name === 'tabindex') this.tabIndex = Number(value)
+    if (name === 'value') this.value = value
+    if (name === 'href') this.href = value
+    if (name === 'title') this.title = value
+    if (name === 'content') this.content = value
+  }
+  getAttribute(name: string): string | null {
+    if (name.startsWith('data-')) return this.dataset[this.dataKey(name)] ?? null
+    if (name === 'id') return this.id || null
+    if (name === 'class') return this.className || null
+    if (name === 'hidden') return this.hidden ? '' : null
+    if (name === 'disabled') return this.disabled ? '' : null
+    if (name === 'tabindex') return String(this.tabIndex)
+    if (name === 'href') return this.href || null
+    return this.attributes.get(name) ?? null
+  }
+  hasAttribute(name: string) { return this.getAttribute(name) !== null }
+  removeAttribute(name: string) {
+    this.attributes.delete(name)
+    if (name.startsWith('data-')) delete this.dataset[this.dataKey(name)]
+    if (name === 'hidden') this.hidden = false
+    if (name === 'disabled') this.disabled = false
+  }
+  toggleAttribute(name: string, enabled: boolean) { enabled ? this.setAttribute(name, '') : this.removeAttribute(name) }
+  focus() { this.onFocus?.(this); this.dispatchEvent(new Event('focus')) }
+  contains(target: unknown): boolean { return target === this || this.children.some(child => child.contains(target)) }
+  get isConnected(): boolean { return this.tag === '#document' || this.parentElement?.isConnected === true }
+  matches(selector: string): boolean {
+    return selector.split(',').some(part => {
+      const attributes = [...part.matchAll(/\[([^=\]]+)(?:="([^"]*)")?\]/gu)]
+      if (attributes.some(([, name, value]) => value === undefined ? !this.hasAttribute(name) : this.getAttribute(name) !== value)) return false
+      const simple = part.replace(/\[[^\]]+\]/gu, '').trim()
+      if (!simple) return true
+      if (simple.startsWith('.')) return this.classList.contains(simple.slice(1))
+      if (simple.startsWith('#')) return this.id === simple.slice(1)
+      return this.tag === simple
+    })
+  }
+  querySelectorAll(selector: string): Control[] {
+    const direct = /^:scope > :is\((.+)\)$/u.exec(selector)
+    if (direct) return this.children.filter(child => child.matches(direct[1]))
+    return this.children.flatMap(child => [...(child.matches(selector) ? [child] : []), ...child.querySelectorAll(selector)])
+  }
+  querySelector(selector: string): Control | null { return this.querySelectorAll(selector)[0] ?? null }
+  closest(selector: string): Control | null { return this.matches(selector) ? this : this.parentElement?.closest(selector) ?? null }
+  get offsetWidth() { return this.hidden ? 0 : 300 }
+  get offsetHeight() { return this.hidden ? 0 : 24 }
+  get offsetLeft() { return 0 }
+  get offsetTop() { return 0 }
+  get scrollWidth() { return 1200 }
   getBoundingClientRect() { return { left: 8, right: 308, top: 8, bottom: 32, width: this.offsetWidth, height: this.offsetHeight } }
-  getClientRects() { return this.hidden ? [] : [this.getBoundingClientRect()] }
+  getClientRects(): object[] { return this.hidden || (this.parentElement && !this.parentElement.getClientRects().length) ? [] : [this.getBoundingClientRect()] }
   scrollIntoView() {}
 }
 
-function documentHarness() {
-  const controls = new Map<string, Control>()
-  const document = Object.assign(new EventTarget(), { activeElement: undefined as Control | undefined,
-    documentElement: { dataset: {}, removeAttribute() {}, clientWidth: 390, clientHeight: 900, style: { setProperty() {}, removeProperty() {} } },
-    getElementById: control,
-    querySelectorAll: (selector: string) => {
-      const attribute = selector.slice(1, -1)
-      const matches: Control[] = []
-      function visit(node: Control) {
-        if (attribute === 'data-t' ? node.dataset.t : node.attributes.has(attribute)) matches.push(node)
-        node.children.forEach(visit)
+function documentHarness(html?: string, token = queryToken) {
+  const root = new Control('#document')
+  let activeElement: Control | undefined
+  const createControl = (tag: string) => Object.assign(new Control(tag), { onFocus(node: Control) { activeElement = node } })
+  if (html) {
+    const stack = [root]
+    const voidTags = new Set(['meta', 'link', 'input', 'br', 'img', 'hr'])
+    for (const [piece] of html.matchAll(/<!--[\s\S]*?-->|<![^>]*>|<\/?[\w:-]+(?:\s+[^>]*?)?\/?>|[^<]+/gu)) {
+      if (piece.startsWith('<!')) continue
+      if (piece.startsWith('</')) { stack.pop(); continue }
+      const markup = /^<([\w:-]+)([\s\S]*?)\/?>(?:)$/u.exec(piece)
+      if (!markup) { stack.at(-1)!.appendText(piece); continue }
+      const [, tag, attrs] = markup
+      const node = createControl(tag)
+      for (const [, name, double, single, bare] of attrs.matchAll(/([^\s=/>]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/gu)) {
+        node.setAttribute(name, (double ?? single ?? bare ?? '').replaceAll('&amp;', '&'))
       }
-      controls.forEach(visit)
-      return matches
-    }, querySelector: () => ({ content: queryToken }),
-    createElement: createControl, createElementNS: createControl })
-  function createControl() {
-    return Object.assign(new Control(), { onFocus(node: Control) { document.activeElement = node } })
+      if (node.getAttribute('name') === 'usage-query-token') node.content = token
+      stack.at(-1)!.append(node)
+      if (!voidTags.has(tag) && !piece.endsWith('/>')) stack.push(node)
+    }
+  } else {
+    const html = createControl('html')
+    html.append(createControl('body'))
+    root.append(html)
   }
+  const documentElement = root.querySelector('html')!
+  const body = root.querySelector('body')!
+  function getElementById(id: string) {
+    const existing = root.querySelector(`#${id}`)
+    if (existing || html) return existing
+    const created = Object.assign(createControl('div'), { id })
+    body.append(created)
+    return created
+  }
+  const document = Object.assign(new EventTarget(), { documentElement, body, hidden: false, getElementById,
+    querySelectorAll: (selector: string) => root.querySelectorAll(selector), querySelector: (selector: string) => root.querySelector(selector),
+    createElement: createControl, createElementNS: (_namespace: string, tag: string) => createControl(tag) })
+  Object.defineProperty(document, 'activeElement', { enumerable: true, get: () => activeElement })
   function control(id: string) {
-    if (!controls.has(id)) controls.set(id, Object.assign(createControl(), { id }))
-    return controls.get(id)!
+    const node = getElementById(id)
+    if (!node) throw new Error(`Missing element #${id}`)
+    return node
   }
-  return { control, document }
+  return { control, document: document as typeof document & { readonly activeElement: Control | undefined } }
 }
 
-function part(row: Control, name: string) {
-  const match = row.querySelector(`.${name}`)
-  if (!match) throw new Error(`Missing .${name} in .${row.className}`)
+function part(row: Control, selector: string) {
+  const match = row.querySelector(selector)
+  if (!match) throw new Error(`Missing ${selector} in ${row.id || row.className}`)
   return match
 }
 
-function dashboardHarness(search = '', embedded = false, preferences = new Map<string, string>()) {
-  const { control, document } = documentHarness()
-  control('scope-tooltip').hidden = true
-  const requests: { path: string; init: RequestInit; pending: PromiseWithResolvers<Response> }[] = []
+function dashboardHarness(search = '', settings: { embedded?: boolean; preferences?: Map<string, string>; token?: string; lang?: string } = {}) {
+  const { control, document } = documentHarness(dashboardHtml, settings.token)
+  const requests: { path: string; init: RequestInit; pending: PromiseWithResolvers<Response>; settled: boolean }[] = []
   const displayReads: typeof requests = []
   const origin = 'https://fixture.example'
   const location = { href: `${origin}/dashboard/${search}`, pathname: '/dashboard/', search, reloads: 0, reload() { this.reloads++ } }
   const messages: { id: number; method: string; params?: unknown }[] = []
-  const window = Object.assign(new EventTarget(), { localStorage: { getItem: (key: string) => preferences.get(key) ?? null,
-    setItem: (key: string, value: string) => preferences.set(key, value) },
+  const preferences = settings.preferences ?? new Map<string, string>()
+  const storage = { getItem: (key: string) => preferences.get(key) ?? null, setItem: (key: string, value: string) => preferences.set(key, value) }
+  const matchMedia = () => Object.assign(new EventTarget(), { matches: false })
+  const window = Object.assign(new EventTarget(), { localStorage: storage, sessionStorage: storage, matchMedia,
     parent: { postMessage(message: typeof messages[number]) { messages.push(message) } } })
-  if (!embedded) Object.defineProperty(window, 'parent', { value: window })
-  const timers = new Map<number, () => void>()
+  if (!settings.embedded) Object.defineProperty(window, 'parent', { value: window })
+  const timers = new Map<number, { fn: () => void; delay: number }>()
   let nextTimer = 0
   let currentTime = Date.parse(observedAt)
   class Clock extends Date {
     constructor(value?: string | number) { super(value ?? currentTime) }
     static now() { return currentTime }
   }
-  runInNewContext(`${localization}\n;${options}\n;${host}\n;${format}\n;${dashboard}`, { window, document, navigator, AbortController, AbortSignal, URL, URLSearchParams, Event, Date: Clock, Intl, location,
-    history: { replaceState(_state: unknown, _title: string, search: string) { location.search = search } },
-    setTimeout(fn: () => void) { timers.set(++nextTimer, fn); return nextTimer }, clearTimeout(id: number) { timers.delete(id) },
+  class Observer { observe() {} }
+  const historyEntries = [search]
+  let historyIndex = 0
+  function navigate(search: string) { location.search = search; location.href = `${origin}/dashboard/${search}` }
+  const lang = settings.lang ?? 'en-US'
+  runInNewContext(scripts, { window, document, navigator: { language: lang, languages: [lang] }, AbortController, AbortSignal, URL, URLSearchParams,
+    Event, Date: Clock, Intl, location, matchMedia, ResizeObserver: Observer, MutationObserver: Observer,
+    getComputedStyle: (node: Control) => node.style,
+    history: {
+      replaceState(_state: unknown, _title: string, search: string) { historyEntries[historyIndex] = search; navigate(search) },
+      pushState(_state: unknown, _title: string, search: string) { historyEntries.splice(++historyIndex, Infinity, search); navigate(search) },
+    },
+    setTimeout(fn: () => void, delay: number) { timers.set(++nextTimer, { fn, delay }); return nextTimer }, clearTimeout(id: number) { timers.delete(id) },
     fetch(path: string, init: RequestInit) {
       const pending = Promise.withResolvers<Response>()
       const queue = path === '../api/usage-display' ? displayReads : requests
-      queue.push({ path, init, pending })
+      queue.push({ path, init, pending, settled: false })
       return pending.promise
     },
   })
   document.dispatchEvent(new Event('DOMContentLoaded'))
-  return { control, document, requests, displayReads, location, timers, messages,
+  const endpoint = (index: number) => new URL(requests[index].path, location.href).pathname.slice('/api/'.length)
+  return { control, document, requests, displayReads, location, timers, messages, historyEntries,
     bridge(message: object, sender = window.parent, senderOrigin = origin) {
       window.dispatchEvent(Object.assign(new Event('message'), { origin: senderOrigin, source: sender, data: { magpie: 1, ...message } }))
     },
-    sourceCards: () => control('summary-rows').children.map(item => item.children[0]),
     setClock(value: string) { currentTime = Date.parse(value) },
-    click(id: string) { control(id).dispatchEvent(new Event('click')) },
-    press(id: string, key: string) { control(id).dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key })) },
+    focus() { window.dispatchEvent(new Event('focus')) },
+    visibility(visible: boolean) { document.hidden = !visible; document.dispatchEvent(new Event('visibilitychange')) },
+    back() { navigate(historyEntries[--historyIndex]); window.dispatchEvent(new Event('popstate')) },
+    click(target: string | Control) { const node = typeof target === 'string' ? control(target) : target; if (!node.disabled) node.dispatchEvent(new Event('click', { cancelable: true })) },
+    press(target: string | Control, key: string) {
+      const node = typeof target === 'string' ? control(target) : target
+      node.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key }))
+    },
     change(id: string, value: string) { control(id).value = value; control(id).dispatchEvent(new Event('change')) },
-    params(index: number) { return Object.fromEntries(new URL(requests[index].path, 'https://fixture.example/dashboard/').searchParams) },
-    async reply(index: number, data: unknown, status = 200) { requests[index].pending.resolve(Response.json(data, { status })); await Bun.sleep(0) },
+    input(id: string, value: string) { control(id).value = value; control(id).dispatchEvent(new Event('input')) },
+    endpoint,
+    pending(path: string) {
+      const index = requests.findIndex((entry, index) => !entry.settled && !entry.init.signal?.aborted && endpoint(index) === path)
+      if (index < 0) throw new Error(`No pending request for ${path}`)
+      return index
+    },
+    params(index: number) { return Object.fromEntries(new URL(requests[index].path, location.href).searchParams) },
+    search() { return Object.fromEntries(new URLSearchParams(location.search)) },
+    async reply(index: number, data: unknown, status = 200) { requests[index].settled = true; requests[index].pending.resolve(Response.json(data, { status })); await Bun.sleep(0) },
+    async reject(index: number) { requests[index].settled = true; requests[index].pending.reject(new TypeError('synthetic network interruption')); await Bun.sleep(0) },
     async retryPending() {
-      expect(timers.size).toBe(1)
-      for (const timer of [...timers.values()]) timer()
+      const retry = [...timers.values()].filter(timer => timer.delay === 1500)
+      expect(retry).toHaveLength(1)
+      retry[0].fn()
       await Bun.sleep(0)
     },
     async replyDisplay(index: number, chineseUnits: boolean | null) {
-      displayReads[index].pending.resolve(Response.json({ chineseUnits }))
-      await Bun.sleep(0)
+      displayReads[index].pending.resolve(Response.json({ chineseUnits })); await Bun.sleep(0)
     },
   }
 }
 
+type Harness = ReturnType<typeof dashboardHarness>
+async function loadRequests(ui: Harness, data = usageData()) {
+  await ui.reply(ui.pending('usage'), data)
+  await ui.reply(ui.pending('usage/heatmap'), yearData())
+  await ui.reply(ui.pending('usage/hours'), hourlyData())
+}
+function tileValue(ui: Harness, id: string, index: number) { return part(ui.control(id).children[index], '.metric-value').textContent }
+function tableRows(ui: Harness, id: string) { return part(ui.control(id), 'tbody').children }
+function pickerValues(ui: Harness) { return ui.control('filter-options').children.map(node => node.dataset.value) }
+
 describe('dashboard page', () => {
-  test('reports the history start and keeps native zero cache counts and prices visible', async () => {
-    const ui = dashboardHarness()
-    const nativeTotals = { ...totals, cacheUnknownCalls: 0 }
-    const remoteTotals = { ...nativeTotals, cacheRead: 0, cacheWrite: 0 }
-    const remote = { ...windows, coverage: { from: middle, to: range.to }, totals: remoteTotals,
-      models: [{ model: '', totals: remoteTotals }, { model: 'remote-only', totals: remoteTotals }] }
-    await ui.reply(0, { range, sources: [{ ...local, totals: nativeTotals, models: [{ model: '', totals: nativeTotals }] }, remote] })
-    const cacheFields = () => ui.control('model-rows').children.map(model => part(model, 'model-details').children[2].children[1].textContent)
-    const [centerCard, remoteCard] = ui.sourceCards()
-    expect(centerCard.children).toHaveLength(5)
-    expect(remoteCard.children[5].textContent).toBe('中心最早记录 11月27日 09:00:00')
-    expect(remoteCard.getAttribute('aria-describedby')).toContain(`source-coverage-${windows.id}`)
-    expect(cacheFields()).toEqual(['0', '0'])
-    expect(ui.control('cache-note').textContent).toBe('缓存写入 3')
-    ui.change('source', 'local')
-    expect(cacheFields()).toEqual(['0'])
-    expect(ui.control('cache-note').textContent).toBe('缓存写入 3')
-    ui.change('source', windows.id)
-    expect(cacheFields()).toEqual(['0', '0'])
-    ui.click('view-details')
-    await ui.reply(1, { rows: [pricedSession(10, 0), pricedSession(11, null)], nextPage: null })
-    const [zero, unknown] = ui.control('detail-rows').children
-    expect(part(zero, 'session-tokens').children[0].textContent).toBe('10')
-    expect(part(zero, 'stat-fee').textContent).toBe('$0.000')
-    expect(part(unknown, 'stat-fee').textContent).toBe('—')
-    ui.click('refresh')
-    await ui.reply(2, { range, sources: [{ ...remote, coverage: { from: range.from, to: range.to } }] })
-    expect(ui.sourceCards()[0].children).toHaveLength(5)
-  })
-
-  test('draws the weekly heatmap, switches units and scopes existing data without refetching', async () => {
-    const ui = dashboardHarness()
-    const localUsage = { ...local, heatmap: [{ slot: 15, tokens: 900, calls: 1 }, { slot: 16, tokens: 100, calls: 10 }] }
-    const remoteUsage = { ...windows, heatmap: [{ slot: 15, tokens: 300, calls: 2 }] }
-    await ui.reply(0, { range, sources: [localUsage, remoteUsage] })
-    const rows = ui.control('heatmap-rows').children
-    expect(rows).toHaveLength(7)
-    expect(rows.map(row => row.children.length)).toEqual(Array(7).fill(25))
-    const monday = rows[0].children.slice(1).map(cell => cell.firstElementChild!)
-    expect(ui.control('heatmap-zone').textContent).toBe('Asia/Shanghai')
-    expect(ui.control('heatmap-body').hidden).toBe(false)
-    expect(ui.control('heatmap-point').textContent).toBe('峰值：周一 15:00 · 1,200 token')
-    expect(monday[15].tabIndex).toBe(0)
-    expect(monday[15].getAttribute('data-level')).toBe('4')
-    expect(monday[16].getAttribute('data-level')).toBe('1')
-    expect(monday[0].getAttribute('data-level')).toBe('0')
-    ui.click('heatmap-calls')
-    expect(ui.control('heatmap-calls').getAttribute('aria-pressed')).toBe('true')
-    expect(ui.control('heatmap-point').textContent).toBe('峰值：周一 16:00 · 10 次')
-    expect(monday[15].tabIndex).toBe(-1)
-    expect(monday[16].tabIndex).toBe(0)
-    monday[16].dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'ArrowLeft' }))
-    expect(ui.document.activeElement).toBe(monday[15])
-    monday[15].dispatchEvent(new Event('focus'))
-    expect(ui.control('heatmap-point').textContent).toBe('周一 15:00 · 3 次')
-    ui.change('source', windows.id)
-    expect(monday[15].getAttribute('aria-label')).toBe('周一 15:00 · 2 次')
-    expect(monday[16].getAttribute('data-level')).toBe('0')
-    ui.click('metric-cost')
-    expect(ui.control('heatmap-calls').getAttribute('aria-pressed')).toBe('true')
-    expect(ui.requests).toHaveLength(1)
-    ui.change('via', 'conversation')
-    await ui.reply(1, { range, sources: [{ ...remoteUsage, heatmap: [] }] })
-    expect(ui.control('heatmap-body').hidden).toBe(true)
-    expect(ui.control('heatmap-empty').textContent).toBe('此时段暂无用量。')
-  })
-
-  test('defaults invalid chart selections to bars and keeps the inspected bucket when switching shapes', async () => {
-    const ui = dashboardHarness('?chart=invalid&bucket=hour')
-    expect(ui.control('chart-bars').getAttribute('aria-pressed')).toBe('true')
-    expect(new URLSearchParams(ui.location.search).has('chart')).toBe(false)
-    await ui.reply(0, { range, sources: [local] })
-    expect(ui.control('trend-svg').getAttribute('hidden')).toBe('')
-    const first = ui.control('trend-bars').children[0].children[0]
-    expect(first.children.map(segment => Number.parseFloat(segment.style.height)).reduce((sum, height) => sum + height, 0)).toBeCloseTo(100)
-    ui.press('plot', 'Home')
-    const inspected = ui.control('plot').getAttribute('aria-valuetext')
-    ui.click('chart-line')
-    expect(ui.control('trend-svg').getAttribute('hidden')).toBeNull()
-    expect(ui.control('trend-area').getAttribute('d')).toMatch(/^M.+Z$/u)
-    expect(ui.control('plot').getAttribute('aria-valuetext')).toBe(inspected)
-    expect(ui.requests).toHaveLength(1)
-    ui.click('chart-bars')
-    expect(ui.control('trend-svg').getAttribute('hidden')).toBe('')
-    ui.click('chart-line')
-    expect(ui.requests).toHaveLength(1)
-    expect(new URLSearchParams(ui.location.search).get('chart')).toBe('line')
-  })
-
-  test('keeps dense and single buckets reachable and distinguishes zero use from missing prices', async () => {
-    const ui = dashboardHarness('?chart=line&metric=cost&bucket=hour')
-    const dense = Array.from({ length: 96 }, (_, index) => ({
-      from: new Date(Date.parse(range.from) + index * 3_600_000).toISOString(),
-      to: new Date(Date.parse(range.from) + (index + 1) * 3_600_000).toISOString(), totals: empty,
-    }))
-    await ui.reply(0, { range: { ...range, to: dense.at(-1)!.to }, sources: [{ ...local, buckets: dense, totals: empty }] })
-    expect(ui.control('chart-line').getAttribute('aria-pressed')).toBe('true')
-    expect(ui.control('trend-empty').hidden).toBe(true)
-    ui.click('chart-bars')
-    expect(ui.control('trend-bars').children).toHaveLength(96)
-    expect(ui.control('chart-peak').textContent).toBe('峰值 $0.000')
-    ui.press('plot', 'Home')
-    expect(ui.control('plot').getAttribute('aria-valuenow')).toBe('1')
-    ui.press('plot', 'End')
-    expect(ui.control('plot').getAttribute('aria-valuenow')).toBe('96')
-    ui.click('refresh')
-    const unpriced = { ...empty, calls: 2, unpriced: 2 }
-    await ui.reply(1, { range, sources: [{ ...local, buckets: [{ ...range, totals: unpriced }], totals: unpriced,
-      models: [{ model: '', totals: unpriced }] }] })
-    expect(ui.control('plot').getAttribute('aria-valuemax')).toBe('1')
-    expect(ui.control('chart-peak').textContent).toBe('暂无已计价费用')
-    expect(ui.control('point-value').textContent).toContain('缺价 2 条')
-    expect(ui.control('billed').textContent).toBe('—')
-    expect(ui.sourceCards()[0].children[1].textContent).toBe('—')
-    expect(part(ui.control('model-rows').children[0], 'stat-fee').textContent).toBe('—')
-    ui.click('chart-line')
-    expect(ui.control('chart-peak').textContent).toBe('暂无已计价费用')
-    expect(ui.control('point-guide').style.left).toBe('50%')
-    expect(ui.control('trend-line').getAttribute('d')).toMatch(/^M500/u)
-    ui.click('refresh')
-    const mixed = { ...unpriced, priced: 1 }
-    await ui.reply(2, { range, sources: [{ ...local, buckets: [{ ...range, totals: mixed }], totals: mixed,
-      models: [{ model: '', totals: mixed }] }] })
-    expect(ui.control('point-value').textContent).toContain('$0.000 已计价 · 缺价 2 条')
-    expect(ui.control('chart-peak').textContent).toBe('峰值 $0.000')
-    expect(ui.control('billed').textContent).toBe('$0.000')
-    expect(ui.sourceCards()[0].children[1].textContent).toBe('$0.000')
-    expect(part(ui.control('model-rows').children[0], 'stat-fee').textContent).toBe('$0.000+')
-    expect(ui.requests).toHaveLength(3)
-  })
-
-  test('opens the shared picker, navigates options and restores focus on selection and Escape', async () => {
-    const ui = dashboardHarness()
-    ui.press('via', 'ArrowDown')
-    const picker = ui.control('filter-options')
-    expect(ui.control('filter-menu').hidden).toBe(false)
-    expect(ui.document.activeElement).toBe(picker)
-    expect(picker.getAttribute('aria-activedescendant')).toBe('filter-option-0')
-    ui.press('filter-options', 'End')
-    expect(picker.getAttribute('aria-activedescendant')).toBe('filter-option-3')
-    ui.press('filter-options', 'ArrowUp')
-    ui.press('filter-options', 'ArrowUp')
-    ui.press('filter-options', ' ')
-    expect(ui.control('via-value').textContent).toBe('会话')
-    expect(ui.document.activeElement).toBe(ui.control('via'))
-    expect(ui.params(1).via).toBe('conversation')
-    ui.click('via')
-    ui.press('filter-options', 'Home')
-    ui.press('filter-options', 'Escape')
-    expect(ui.control('via').getAttribute('aria-expanded')).toBe('false')
-    expect(ui.document.activeElement).toBe(ui.control('via'))
-    expect(ui.requests).toHaveLength(2)
-  })
-
-  test('opens scope help without changing the query and closes it for Escape or the scope picker', () => {
-    const ui = dashboardHarness()
-    const tooltip = ui.control('scope-tooltip')
-    const help = ui.control('scope-help')
-    ui.click('scope-help')
-    expect(tooltip.hidden).toBe(false)
-    expect(help.getAttribute('aria-expanded')).toBe('true')
-    ui.document.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' }))
-    expect(tooltip.hidden).toBe(true)
-    expect(help.getAttribute('aria-expanded')).toBe('false')
-    ui.click('scope-help')
-    ui.click('via')
-    expect(tooltip.hidden).toBe(true)
-    expect(ui.control('filter-menu').hidden).toBe(false)
-    expect(ui.requests).toHaveLength(1)
-    expect(ui.params(0).via).toBe('through')
-  })
-
-  test('filters the source picker by label and selects the filtered option from the search field', async () => {
-    const ui = dashboardHarness()
-    await ui.reply(0, { range, sources: [local, windows] })
-    ui.click('source')
-    const query = ui.control('filter-query')
-    const options = ui.control('filter-options')
-    expect(ui.document.activeElement).toBe(query)
-    query.value = 'does not match'
-    query.dispatchEvent(new Event('input'))
-    expect(ui.control('filter-empty').hidden).toBe(false)
-    expect(options.getAttribute('aria-activedescendant')).toBeNull()
-    ui.press('filter-query', 'ArrowDown')
-    expect(ui.document.activeElement).toBe(query)
-    ui.press('filter-query', 'Enter')
-    expect(ui.control('filter-menu').hidden).toBe(false)
-    query.value = 'WINDOWS 合成'
-    query.dispatchEvent(new Event('input'))
-    expect(ui.control('filter-empty').hidden).toBe(true)
-    expect(options.children).toHaveLength(1)
-    ui.press('filter-query', 'Enter')
-    expect(ui.control('source').value).toBe(windows.id)
-    expect(ui.document.activeElement).toBe(ui.control('source'))
-  })
-
-  test('loads one gateway summary, aggregates exact amounts and exposes accessible trend points', async () => {
-    const ui = dashboardHarness()
-    expect(ui.params(0)).toEqual({ via: 'through', period: '7d', bucket: 'day' })
-    expect(ui.requests[0].init).toMatchObject({ headers: { 'X-Magpie-Usage-Query': queryToken }, credentials: 'omit', redirect: 'error' })
-    await ui.reply(0, { range, sources: [windows, local] })
-    expect(ui.requests).toHaveLength(1)
+  test('loads the real four-tab entry and presents device capacity, usage and sync state', async () => {
+    const ui = dashboardHarness('?view=invalid&period=invalid&agent=codex&model=gpt-5')
+    const views = ['overview', 'requests', 'sessions', 'context']
+    const tabs = ui.document.querySelectorAll('[role="tab"]')
+    expect(tabs.map(tab => tab.id)).toEqual(views.map(view => `view-${view}`))
+    expect(tabs.map(tab => tab.getAttribute('aria-selected'))).toEqual(['true', 'false', 'false', 'false'])
+    expect(tabs.map(tab => tab.tabIndex)).toEqual([0, -1, -1, -1])
+    expect(views.map(view => ui.control(view).getAttribute('aria-labelledby'))).toEqual(views.map(view => `view-${view}`))
+    expect(views.map(view => ui.control(view).hidden)).toEqual([false, true, true, true])
+    expect(ui.control('agent').hidden).toBe(true)
+    expect(ui.control('model').hidden).toBe(true)
+    expect(ui.params(0)).toEqual({ period: '7d' })
+    expect(ui.requests[0].init).toMatchObject({ headers: { 'X-Magpie-Usage-Query': queryToken }, cache: 'no-store', credentials: 'omit', redirect: 'error' })
+    await ui.reply(0, usageData())
     expect(ui.control('results').hidden).toBe(false)
-    expect(ui.control('kpi-tokens').textContent).toBe('46')
-    expect(ui.control('token-note').textContent).toBe('输入 22 · 输出 24')
-    expect(ui.control('kpi-cache').textContent).toBe('8')
-    expect(ui.control('cache-note').textContent).toContain('2 条缓存未知')
-    expect(ui.control('kpi-reasoning').textContent).toBe('4')
-    expect(ui.control('kpi-calls').textContent).toBe('4')
-    expect(ui.control('billed').textContent).toBe('$0.002')
-    expect(ui.control('unpriced').textContent).toBe('缺价 2 条')
-    expect(ui.control('model-rows').children).toHaveLength(1)
-    const [center, remote] = ui.sourceCards()
-    expect(center.children[0].textContent).toBe(local.name)
-    expect(center.children[1].textContent).toBe('23 token')
-    expect(remote.children[2].textContent).toBe('2 次 · $0.001 已计价 · 缺价 1 条')
-    expect(remote.children[4].children[1].textContent).toBe('50%')
-    const sparkline = remote.children[3].children[0].children[0]
-    expect(sparkline.attributes.get('d')).toMatch(/^M/u)
-    ui.click('metric-cost')
-    expect(ui.control('plot').attributes.get('aria-valuetext')).toContain('$0.002 已计价 · 缺价 2 条')
-    expect(ui.sourceCards()[1].children[1].textContent).toBe('$0.001')
-    expect(ui.sourceCards()[1].children[2].textContent).toBe('23 token · 2 次 · 缺价 1 条')
-    ui.control('plot').dispatchEvent(Object.assign(new Event('keydown'), { key: 'Home' }))
-    expect(ui.control('plot').attributes.get('aria-valuenow')).toBe('1')
-    ui.control('plot').dispatchEvent(Object.assign(new Event('keydown'), { key: 'ArrowRight' }))
-    expect(ui.control('plot').attributes.get('aria-valuenow')).toBe('2')
-    expect(ui.requests).toHaveLength(1)
+    expect(ui.control('results').getAttribute('aria-busy')).toBe('false')
+    const cards = ui.control('device-cards').children
+    expect(cards).toHaveLength(3)
+    expect(cards.map(card => part(card, '.device-status').dataset.status)).toEqual(['current', 'offline', 'new'])
+    expect(part(cards[0], '.device-capacity').children.map(fact => fact.children[1].textContent)).toEqual(['0', '0', '7', '2'])
+    expect(part(cards[1], '.device-capacity').children.map(fact => fact.children[1].textContent)).toEqual(['—', '—', '—', '—'])
+    expect(part(cards[1], '.coverage-partial').textContent).toContain('Coverage')
+    expect(part(cards[0], '.device-usage').querySelector('.sparkline')).not.toBeNull()
+    expect(part(cards[2], '.device-usage').textContent).toContain('Preparing')
   })
 
-  test('shows all registered sources with consumption values and exposes exact compact indicators to the keyboard', async () => {
+  test('shows upgrade requirements supplied by usage data while preserving published usage', async () => {
     const ui = dashboardHarness()
-    const active = { ...local, totals: { ...totals, input: 1200, output: 34 } }
-    const archived = { ...local, id: '3f0ba490-10ed-4286-8e7a-4b8133ac7544', name: '离线来源', transport: 'push', freshness: 'offline' }
-    const paused = { ...windows, id: '82a264b4-a051-4dde-9fdf-1ffe9f022ebc', name: '另一设备', freshness: 'paused' }
-    await ui.reply(0, { range, sources: [archived, waiting, active, paused] })
-    const cards = ui.sourceCards()
-    expect(cards).toHaveLength(4)
-    expect(cards[0].children[0].textContent).toBe(local.name)
-    expect(cards[0].children[4].children[1].textContent).toBe('96%')
-    expect(cards.find(item => item.children[0].textContent === waiting.name)?.children[1].textContent).toBe('—')
-    const indicator = ui.control('kpi-tokens')
-    expect(indicator).toMatchObject({ textContent: '1.3K', tabIndex: 0 })
-    expect(indicator.attributes.get('role')).toBe('group')
-    expect(indicator.attributes.get('aria-label')).toBe('Token 1,280')
-    expect(indicator.attributes.get('data-exact')).toBe('Token 1,280')
-    indicator.getBoundingClientRect = () => ({ left: 8, right: 68, top: 870, bottom: 894, width: 60, height: 24 })
-    const focus = new Event('focusin')
-    Object.defineProperty(focus, 'target', { value: { closest: () => indicator } })
-    ui.document.dispatchEvent(focus)
-    expect(ui.control('exact-tooltip')).toMatchObject({ hidden: false, textContent: 'Token 1,280',
-      style: { maxHeight: '', top: '841px' } })
-    ui.document.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }), { key: 'Escape' }))
-    expect(ui.control('exact-tooltip').hidden).toBe(true)
-    cards[0].dispatchEvent(new Event('click'))
-    expect(ui.control('source').value).toBe('local')
-    expect(ui.control('kpi-tokens').attributes.get('data-exact')).toBe('Token 1,234')
-    expect(ui.sourceCards()[0].attributes.get('aria-pressed')).toBe('true')
-    expect(ui.sourceCards()[0].children[4].children[1].textContent).toBe('96%')
-    ui.sourceCards()[0].dispatchEvent(new Event('click'))
-    expect(ui.control('source').value).toBe('')
-    expect(ui.sourceCards()[0].attributes.get('aria-pressed')).toBe('false')
-  })
+    const data = usageData()
+    await ui.reply(0, { ...data, sources: [data.sources[0],
+      { ...data.sources[1], freshness: 'current', reportingIssue: 'source_update_required' },
+      { ...data.sources[2], reportingIssue: 'center_update_required' }] })
+    const cards = () => ui.control('device-cards').children
+    expect(cards().map(card => part(card, '.device-status').textContent)).toEqual(['Connected', 'Source plugin update required', 'Hub plugin update required'])
+    expect(cards().map(card => part(card, '.device-status').dataset.status)).toEqual(['current', 'source_update_required', 'center_update_required'])
+    expect(ui.control('device-summary').textContent).toBe('1 of 3 connected')
+    expect(part(cards()[1], '.device-usage').querySelector('.sparkline')).not.toBeNull()
+    expect(part(cards()[2], '.device-usage').textContent).toBe('No published records yet')
+    expect(ui.requests.map(request => new URL(request.path, ui.location.href).pathname)).toEqual(['/api/usage'])
 
-  test('keeps the complete registration list when a source is selected and restores the scoped configuration return', async () => {
-    const ui = dashboardHarness('?period=30d&via=conversation&layout=cards&secret=ignored')
-    expect(ui.params(0)).toEqual({ period: '30d', via: 'conversation', bucket: 'day' })
-    await ui.reply(0, { range, sources: [local, waiting] })
-    ui.sourceCards()[0].dispatchEvent(new Event('click'))
-    expect(ui.control('source').value).toBe('local')
-    expect(ui.control('kpi-tokens').textContent).toBe('23')
-    expect(ui.control('summary-rows').children).toHaveLength(2)
-    ui.click('metric-calls')
-    ui.click('chart-line')
-    part(ui.control('model-rows').children[0], 'stat-name').dispatchEvent(new Event('click'))
-    const settings = new URL(ui.control('settings').href, 'https://fixture.example/dashboard/')
-    const register = new URL(ui.control('register').href, settings)
-    expect(settings).toMatchObject({ pathname: '/configuration/', hash: '#view=sources' })
-    expect(register).toMatchObject({ pathname: settings.pathname, hash: '#view=sources&add=' })
-    const back = settings.searchParams.get('back')!
-    expect(register.searchParams.get('back')).toBe(back)
-    expect(Object.fromEntries(new URLSearchParams(back))).toEqual({ view: 'overview', period: '30d', via: 'conversation',
-      sourceId: 'local', model: '', metric: 'calls', chart: 'line' })
-    expect(back).not.toContain('secret')
-    expect(back).not.toContain(queryToken)
-    const restored = dashboardHarness(back)
-    await restored.reply(0, { range, sources: [local, waiting] })
-    expect(restored.control('rows-section').hidden).toBe(true)
-    expect(restored.control('model').value).toBe('model:')
-    expect(restored.params(0)).toEqual({ period: '30d', via: 'conversation', model: '', bucket: 'day' })
-    restored.click('view-overview')
-    expect(restored.control('source').value).toBe('local')
-    expect(restored.control('summary-rows').children).toHaveLength(2)
-    expect(restored.control('metric-calls').attributes.get('aria-pressed')).toBe('true')
-    expect(restored.control('chart-line').attributes.get('aria-pressed')).toBe('true')
-    restored.click('view-details')
-    expect(restored.params(1)).toEqual({ period: '30d', sourceId: 'local', summary: '1' })
-  })
-
-  test('separates preparation, an empty published interval, and registration', async () => {
-    const ui = dashboardHarness()
-    expect(ui.control('loading').hidden).toBe(false)
-    expect(ui.control('results').hidden).toBe(true)
-    await ui.reply(0, { range, sources: [{ ...local, hasPublishedData: false, totals: empty, buckets: [], models: [] }] })
-    expect(ui.control('usage-empty-title').textContent).toBe('尚无用量')
-    expect(ui.control('usage-empty-hint').textContent).toBe('在「来源分布」添加设备。')
-    expect(ui.control('kpi-tokens').textContent).toBe('—')
-    expect(ui.control('billed').textContent).toBe('—')
     ui.click('refresh')
-    await ui.reply(1, { range, sources: [{ ...local, totals: empty, models: [], buckets: [{ ...range, totals: empty }] }, waiting] })
-    expect(ui.control('usage-empty-title').textContent).toBe('此时段暂无用量')
-    expect(ui.control('kpi-tokens').textContent).toBe('0')
-    expect(ui.control('billed').textContent).toBe('$0.000')
-    expect(ui.control('summary-rows').children).toHaveLength(2)
-    expect(ui.sourceCards()[0].children[4].children[1].textContent).toBe('—')
-    ui.click('metric-cost')
-    expect(ui.sourceCards()[0].children[1].textContent).toBe('$0.000')
-    expect(ui.sourceCards()[0].children[4].children[1].textContent).toBe('—')
-    ui.click('view-details')
-    await ui.reply(2, { rows: [], nextPage: null })
-    expect(ui.control('rows-notice').textContent).toBe('此时段暂无会话')
+    await ui.reply(1, data)
+    expect(cards().map(card => part(card, '.device-status').dataset.status)).toEqual(['current', 'offline', 'new'])
   })
 
-  test('matches the estimate and its unpriced count for a model summary', async () => {
-    const ui = dashboardHarness('?via=conversation')
-    const priced = { ...empty, calls: 1, input: 80, output: 10, cost: 0.25, priced: 1 }
-    const nonpriced = { ...empty, calls: 2, input: 40, cacheRead: 11, unpriced: 1 }
-    const other = { ...empty, calls: 2, input: 5, cost: 0.5, priced: 1, unpriced: 1 }
-    await ui.reply(0, { range, sources: [
-      { ...local, totals: { ...priced, calls: 3, input: 85, cost: 0.75, priced: 2, unpriced: 1 }, models: [{ model: 'target', totals: priced }, { model: 'other', totals: other }] },
-      { ...windows, totals: nonpriced, models: [{ model: 'target', totals: nonpriced }] },
-    ] })
-    expect(ui.control('billed').textContent).toBe('$0.750')
-    expect(ui.control('unpriced').textContent).toBe('缺价 2 条')
-    const [first] = ui.control('model-rows').children
-    expect(part(first, 'stat-name').textContent).toBe('target')
-    expect(part(first, 'stat-track').children[0].style.width).toBe(`${100 * 130 / 135}%`)
-    expect(part(first, 'stat-amount').children[0].textContent).toBe('130')
-    expect(part(first, 'stat-fee').textContent).toBe('$0.250+')
-    expect(part(first, 'stat-fee').getAttribute('aria-label')).toBe('$0.250 已计价 · 缺价 1 条')
-    part(first, 'model-disclosure').dispatchEvent(new Event('click'))
-    expect(part(first, 'model-details').hidden).toBe(false)
-    expect(part(first, 'model-details').children[0].children[1].textContent).toBe('120 / 10')
-    ui.click('metric-cost')
-    const [target, otherModel] = ui.control('model-rows').children
-    expect(part(target, 'stat-name').textContent).toBe('target')
-    expect(part(otherModel, 'stat-name').textContent).toBe('other')
-    expect(part(otherModel, 'stat-fee').textContent).toBe('$0.500+')
-    expect(part(target, 'model-details').hidden).toBe(false)
-    part(target, 'stat-name').dispatchEvent(new Event('click'))
-    expect(ui.params(1)).toEqual({ period: '7d', via: 'conversation', model: 'target', bucket: 'day' })
-    await ui.reply(1, { range, sources: [
-      { ...local, totals: priced, models: [{ model: 'target', totals: priced }] },
-      { ...windows, totals: nonpriced, models: [{ model: 'target', totals: nonpriced }] },
-    ] })
-    expect(ui.control('model').value).toBe('model:target')
-    expect(ui.control('billed').textContent).toBe('$0.250')
-    expect(ui.control('unpriced').textContent).toBe('缺价 1 条')
-    ui.change('model', '')
-    expect(ui.params(2)).not.toHaveProperty('model')
+  test('keeps the device registry available after filtering and carries the selected period into request navigation', async () => {
+    const ui = dashboardHarness('?period=90d')
+    await ui.reply(0, usageData())
+    ui.click('source')
+    expect(pickerValues(ui)).toEqual(['', 'local', waitingId, remoteId])
+    expect(ui.document.activeElement).toBe(ui.control('filter-query'))
+    ui.input('filter-query', 'windows')
+    expect(pickerValues(ui)).toEqual([remoteId])
+    ui.press('filter-query', 'Enter')
+    expect(ui.document.activeElement).toBe(ui.control('source'))
+    expect(ui.control('filter-menu').hidden).toBe(true)
+    expect(ui.params(1)).toEqual({ period: '90d', sourceId: remoteId })
+    await ui.reply(1, usageData({ sourceId: remoteId }))
+    expect(ui.control('device-cards').children).toHaveLength(1)
+    ui.click('source')
+    expect(pickerValues(ui)).toContain('local')
+    expect(pickerValues(ui)).toContain(waitingId)
+    ui.press('filter-query', 'Escape')
+    const target = ui.control(`device-requests-${remoteId}`)
+    expect(Object.fromEntries(new URLSearchParams(target.href))).toMatchObject({ view: 'requests', sourceId: remoteId, period: '90d' })
+    ui.click(target)
+    expect(ui.control('view-requests').getAttribute('aria-selected')).toBe('true')
+    expect(ui.document.activeElement).toBe(ui.control('view-requests'))
+    expect(ui.params(2)).toEqual({ sourceId: remoteId, period: '90d' })
+    expect(new URL(ui.control('settings').href, ui.location.href).searchParams.get('back')).toBe(ui.location.search)
   })
 
-  test('limits the Token-ranked model card to six until expanded and keeps every model available for filtering', async () => {
-    const ui = dashboardHarness('?sourceId=local&metric=calls')
-    const models = [0, 1, 100, 200, 300, 400, 500, 600].map(input => ({
-      model: `model-${input}`, totals: { ...empty, input, calls: 2, priced: input === 0 ? 0 : 1, unpriced: input === 0 ? 2 : 1 },
-    }))
-    await ui.reply(0, { range, sources: [{ ...local, totals: { ...empty, input: 2101 }, models }, { ...windows, models: [{ ...models[0], totals: { ...empty, input: 1000 } }] }] })
-    const list = ui.control('model-rows')
-    const more = ui.control('models-more')
-    expect(list.children.map(model => part(model, 'stat-name').textContent)).toEqual(['model-600', 'model-500', 'model-400', 'model-300', 'model-200', 'model-100'])
-    expect(part(list.children[2], 'stat-track').children[0].style.width).toBe(`${100 * 400 / 2101}%`)
-    expect(more.textContent).toBe('还有 2 个')
-    expect(more.getAttribute('aria-expanded')).toBe('false')
-    more.focus()
-    ui.click('models-more')
-    const [, zero] = list.children.slice(6)
-    expect(list.children).toHaveLength(8)
-    expect(ui.document.activeElement).toBe(part(list.children[6], 'stat-name'))
-    expect(part(list.children[6], 'stat-track').children[0].style.width).toBe('1.5%')
-    expect(part(list.children[6], 'stat-fee').textContent).toBe('$0.000+')
-    expect(part(zero, 'stat-track').children[0].style.width).toBe('0%')
-    expect(part(zero, 'stat-fee').textContent).toBe('—')
-    expect(part(zero, 'stat-fee').getAttribute('aria-label')).toBe('暂无已计价费用 · 缺价 2 条')
-    expect(more.getAttribute('aria-expanded')).toBe('true')
-    more.focus()
-    ui.click('models-more')
-    expect(list.children).toHaveLength(6)
-    expect(ui.document.activeElement).toBe(more)
-    ui.click('model')
-    expect(ui.control('filter-options').children).toHaveLength(9)
-    ui.press('filter-options', 'Escape')
-    ui.click('models-more')
-    part(list.children[7], 'stat-name').dispatchEvent(new Event('click'))
-    expect(ui.params(1)).toMatchObject({ period: '7d', model: 'model-0' })
-  })
-
-  test('restores independent rankings and folded groups across filtering and reopening', async () => {
+  test('restores independent tab filters, chart choices and browser back navigation', async () => {
     const preferences = new Map<string, string>()
-    const ui = dashboardHarness('', false, preferences)
-    const agents = [
-      { name: 'codex', totals: { ...empty, input: 10, calls: 4, priced: 1, cost: 0 } },
-      { name: 'fixture', totals: { ...empty, input: 15, calls: 2, priced: 1, cost: 1 } },
-      { name: 'unknown', totals: { ...empty, input: 20, calls: 1, unpriced: 1 } },
-    ]
-    const data = { range, sources: [{ ...local, totals: { ...empty, input: 45 }, agents, providers: agents }] }
-    await ui.reply(0, data)
-    ui.change('sort-agents', 'cost')
-    ui.change('sort-providers', 'calls')
-    const names = (list: Control) => list.children.map(row => part(row, 'stat-name').textContent)
-    expect(names(ui.control('agents-rows'))).toEqual(['fixture', 'Codex', 'unknown'])
-    expect(names(ui.control('providers-rows'))).toEqual(['codex', 'fixture', 'unknown'])
-    expect(part(ui.control('agents-rows').children[2], 'stat-track').children[0].style.width).toBe(`${100 * 20 / 45}%`)
-    ui.click('fold-agents')
-    ui.change('source', 'local')
-    expect(ui.control('agents-body').hidden).toBe(true)
-    const restored = dashboardHarness('', false, preferences)
-    await restored.reply(0, data)
-    expect(restored.control('sort-agents').hidden).toBe(true)
-    expect(restored.control('providers-body').hidden).toBe(false)
-    restored.click('fold-agents')
-    expect(restored.control('sort-agents').hidden).toBe(false)
-    expect(names(restored.control('agents-rows'))).toEqual(['fixture', 'Codex', 'unknown'])
-    expect(restored.control('sort-models').value).toBe('tokens')
-    expect(restored.requests).toHaveLength(1)
-  })
-
-  test('opens the last partial day by hour using a whole-hour boundary in the center zone', async () => {
-    const ui = dashboardHarness('?bucket=day')
-    const partial = { timeZone: 'Asia/Kathmandu', from: '2026-11-26T18:15:00.000Z', to: '2026-11-27T10:20:46.500Z' }
-    await ui.reply(0, { range: partial, sources: [{ ...local, buckets: [{ ...partial, totals }] }] })
-    expect(ui.control('point-drill').hidden).toBe(false)
-    ui.click('point-drill')
-    expect(ui.params(1)).toMatchObject({ from: partial.from, to: '2026-11-27T11:15:00.000Z', bucket: 'hour' })
-    expect(ui.control('bucket').value).toBe('hour')
-    expect(ui.document.activeElement).toBe(ui.control('period-custom'))
-  })
-
-  test('groups sampled quota windows and currency balances under the correct provider', async () => {
-    const ui = dashboardHarness()
-    const runtime = { sampledAt: moment, capacity: { requests: 3, waiting: 1 }, modelCount: 5,
-      quotas: { windows: [{ provider: 'alpha', name: '5h', used: 60, resetsAt: observedAt },
-        { provider: 'alpha', name: '7d', used: 20 }, { provider: 'beta', name: '5h', used: 0 }],
-        balances: [{ provider: 'beta', currency: 'USD', lowest: 0 }, { provider: 'beta', currency: 'CNY', lowest: 8 }] } }
-    await ui.reply(0, { range, sources: [{ ...local, runtime }] })
-    const device = ui.control('runtime-rows').children[0]
-    expect(part(device, 'runtime-header').children[1].dateTime).toBe(moment)
-    const groups = device.children.filter(child => child.className === 'quota-group')
-    expect(groups.map(group => group.children[0].textContent)).toEqual(['alpha', 'beta'])
-    expect(part(groups[0], 'stat-track').children[0].style.width).toBe('60%')
-    expect(part(groups[0], 'quota-window').children[3].textContent).toContain('重置')
-    expect(groups[1].children.slice(2).map(line => line.children[1].textContent)).toEqual(['USD 0', 'CNY 8'])
-  })
-
-  test('paginates session summaries and refreshes on a source change', async () => {
-    const ui = dashboardHarness()
-    await ui.reply(0, { range, sources: [local, windows] })
-    ui.change('source', windows.id)
-    ui.click('view-details')
-    expect(ui.requests[1].path.startsWith('../api/usage/sessions?')).toBe(true)
-    const filters = { period: '7d', sourceId: windows.id }
-    expect(ui.params(1)).toEqual({ ...filters, summary: '1' })
-    await ui.reply(1, { rows: [row], nextPage: 'fixture-next-page' })
-    const detail = ui.control('detail-rows').children[0]
-    expect(part(detail, 'stat-name').textContent).toBe(row.title)
-    expect(part(detail, 'stat-sub').textContent).toBe(`${windows.name} · ${row.agent} · sample`)
-    expect(part(detail, 'session-time').children[1]).toMatchObject({ dateTime: row.last, textContent: '08:00' })
-    ui.click('next-rows')
-    expect(ui.params(2)).toEqual({ ...filters, page: 'fixture-next-page' })
-    ui.change('source', 'local')
-    expect(ui.requests[2].init.signal?.aborted).toBe(true)
-    expect(ui.params(3)).toEqual({ ...filters, sourceId: local.id, summary: '1' })
-    await ui.reply(3, { rows: [{ ...row, sourceId: local.id, title: null }], nextPage: null })
-    await ui.reply(2, { rows: [row], nextPage: null })
-    const selected = ui.control('detail-rows').children[0]
-    expect(part(selected, 'stat-name').textContent).toBe('未命名会话')
-    expect(part(selected, 'stat-sub').textContent).toContain(local.name)
-  })
-
-  test('keeps the session dashboard independent of pagination and replaces it only for the current filters', async () => {
-    const ui = dashboardHarness('?view=details&period=today')
-    const usage = { range, sources: [local, windows] }
-    const first = { range, rows: [row], nextPage: 'cursor', summary: {
-      count: 70, totals: { ...totals, calls: 140, input: 9000, output: 100, errors: 3 }, grain: 'hour',
-      agents: [{ agent: 'fixture-agent', count: 45 }, { agent: 'codex', count: 25 }],
-      buckets: [{ from: range.from, to: middle, count: 20, totals: { ...totals, input: 120, output: 10, priced: 0, cost: 0 } },
-        { from: middle, to: range.to, count: 49, totals: { ...totals, input: 380, output: 25, calls: 6 } }],
-      top: { tokens: [pricedSession(4000, null)], cost: [pricedSession(100, 0)] },
-    } }
-    await ui.reply(0, usage)
-    expect(ui.params(1)).toEqual({ period: 'today', summary: '1' })
-    await ui.reply(1, first)
-    expect(ui.control('session-summary').hidden).toBe(false)
-    expect(ui.control('session-count').textContent).toBe('70')
-    expect(ui.control('session-calls').textContent).toBe('140')
-    expect(ui.control('session-count-note').textContent).toBe('平均 130 · 最大 4.0K token')
-    expect(ui.control('session-count-note').getAttribute('data-exact')).toBe('平均 130 · 最大 4,000 token')
-    expect(ui.control('session-token-note').textContent).toBe('输入 9.0K · 输出 100')
-    expect(ui.control('session-call-note').textContent).toBe('每会话 2 次 · 失败 3 次')
-    expect(ui.control('session-cost-note').textContent).toBe('已计价 1 条 · 缺价 1 条')
-    expect(ui.control('session-bars').children).toHaveLength(2)
-    ui.press('session-plot', 'Home')
-    expect(ui.control('session-plot').getAttribute('aria-valuetext')).toContain('token · 130')
-    ui.click('session-metric-output')
-    expect(ui.control('session-point-value').textContent).toBe('输出 token · 10')
-    ui.click('session-metric-calls')
-    expect(ui.control('session-point-value').textContent).toBe('请求 · 2')
-    ui.click('session-metric-cost')
-    expect(ui.control('session-point-value').textContent).toBe('已计价费用 · — · 缺价 1 条')
-    ui.press('session-plot', 'End')
-    expect(ui.control('session-point-value').textContent).toBe('已计价费用 · $0.001 · 缺价 1 条')
-    ui.click('session-metric-count')
-    ui.press('session-plot', 'Home')
-    expect(ui.control('session-plot').getAttribute('aria-valuetext')).toContain('会话数 · 20')
-    expect(ui.requests).toHaveLength(2)
-    ui.click('session-top-cost')
-    expect(part(ui.control('session-top-rows').children[0], 'stat-fee').textContent).toBe('$0.000')
-    ui.click('next-rows')
-    expect(ui.params(2)).toEqual({ period: 'today', page: 'cursor' })
-    await ui.reply(2, { range, rows: [row], nextPage: null })
-    ui.click('previous-rows')
-    expect(ui.params(3)).toEqual({ period: 'today' })
-    await ui.reply(3, { range, rows: [row], nextPage: 'cursor' })
-    expect(ui.control('session-count').textContent).toBe('70')
-    expect(ui.control('session-count-note').textContent).toBe('平均 130 · 最大 4.0K token')
-    expect(ui.control('session-plot').getAttribute('aria-valuenow')).toBe('1')
-
-    ui.click('refresh')
-    await ui.reply(4, usage)
-    expect(ui.params(5)).toEqual({ period: 'today', summary: '1' })
-    await ui.reply(5, {}, 500)
-    expect(ui.control('session-count').textContent).toBe('70')
-    expect(ui.control('rows-retry').hidden).toBe(false)
-    ui.change('session-agent', 'agent:fixture-agent')
-    expect(ui.control('session-summary').hidden).toBe(true)
-    ui.change('session-agent', 'agent:codex')
-    expect(ui.requests[6].init.signal?.aborted).toBe(true)
-    expect(ui.params(7)).toEqual({ period: 'today', agent: 'codex', summary: '1' })
-    await ui.reply(7, { ...first, nextPage: null, summary: { ...first.summary, count: 25 } })
-    await ui.reply(6, first)
-    expect(ui.control('session-count').textContent).toBe('25')
-    expect(ui.control('session-call-note').textContent).toBe('每会话 5.6 次 · 失败 3 次')
-    expect(ui.control('session-agent-rows').children[1].children[0].getAttribute('aria-pressed')).toBe('true')
-    expect(ui.control('current-page').textContent).toBe('第 1 页')
-    expect(new URLSearchParams(ui.location.search).get('agent')).toBe('codex')
-    ui.change('source', 'local')
-    await ui.reply(8, { ...first, rows: [], nextPage: null, summary: { count: 0, totals: { ...empty, errors: 0 },
-      grain: 'hour', agents: [], buckets: [], top: { tokens: [], cost: [] } } })
-    expect(ui.control('session-count-note').textContent).toBe('—')
-    expect(ui.control('session-token-note').textContent).toBe('输入 0 · 输出 0')
-    expect(ui.control('session-call-note').textContent).toBe('每会话 — 次 · 失败 0 次')
-    expect(ui.control('session-cost-note').textContent).toBe('已计价 0 条 · 缺价 0 条')
-  })
-
-  test('keeps the period when grain changes and falls back to days', async () => {
-    const ui = dashboardHarness('?period=30d&via=conversation&sourceId=local')
-    const summary = { range: { ...range, timeZone: 'America/Los_Angeles' }, sources: [local, windows] }
-    await ui.reply(0, summary)
-    expect(ui.control('range-label').textContent).toBe('11月26日 16:00 – 18:00')
-    expect(ui.control('read-at')).toMatchObject({ dateTime: observedAt, textContent: '02:00:00', title: '2026/11/27 02:00:00' })
-    const scope = { period: '30d', via: 'conversation' }
-    ui.change('bucket', 'hour')
-    expect(ui.params(1)).toEqual({ ...scope, bucket: 'hour' })
-    await ui.reply(1, { error: { code: 'bucket_range_too_large' } }, 400)
-    expect(ui.params(2)).toEqual({ ...scope, bucket: 'day' })
-    await ui.reply(2, summary)
-    expect(ui.control('grain').textContent).toContain('按日')
-    ui.press('plot', 'Home')
-    expect(ui.control('point-time').textContent).toBe('11月26日 16:00 – 17:00')
-    expect(ui.control('bucket').value).toBe('hour')
-  })
-
-  test('keeps precise custom links and uses the full summary when the trend range exceeds its limit', async () => {
-    const custom = { from: '2024-01-01T08:00:00+08:00', to: '2026-11-27T02:00:00.000Z', timeZone: range.timeZone }
-    const ui = dashboardHarness(`?${new URLSearchParams({ period: 'custom', from: custom.from, to: custom.to })}`)
-    expect(ui.params(0)).toEqual({ from: custom.from, to: custom.to, bucket: 'day', via: 'through' })
-    await ui.reply(0, { error: { code: 'bucket_range_too_large' } }, 400)
-    expect(ui.params(1)).not.toHaveProperty('bucket')
-    await ui.reply(1, { range: custom, sources: [{ ...local, buckets: [] }] })
-    expect(ui.control('range-label').textContent).toBe('2024年1月1日 08:00 – 11月27日 10:00')
-    expect(ui.control('trend-empty-title').textContent).toContain('上限')
-    expect(ui.control('kpi-tokens').textContent).toBe('23')
-    ui.click('period-custom')
-    ui.click('apply-clock')
-    expect(Date.parse(ui.params(2).from)).toBe(Date.parse(custom.from))
-    expect(ui.params(2).to).toBe(custom.to)
-  })
-
-  test('uses the dashboard zone for date selections, validates skipped clock times and accepts recent hours', async () => {
-    const ui = dashboardHarness()
-    ui.setClock('2026-03-09T03:30:00.000Z')
-    await ui.reply(0, { range: { ...range, timeZone: 'America/New_York' }, sources: [] })
-    ui.click('period-custom')
-    const day = (date: string) => ui.control('range-days').children.find(button => button.getAttribute('data-day') === String(Date.parse(date)))!
-    const selectDay = (date: string) => day(date).dispatchEvent(new Event('click'))
-    expect(day('2026-03-08').getAttribute('aria-current')).toBe('date')
-    expect(day('2026-03-09').disabled).toBe(true)
-    ui.click('range-from-time')
-    expect(ui.control('filter-options').children).toHaveLength(24)
-    ui.press('filter-options', 'ArrowDown')
-    ui.press('filter-options', 'ArrowDown')
-    ui.press('filter-options', 'Enter')
-    expect(ui.control('range-from-time-value').textContent).toBe('02:00')
-    expect(ui.requests).toHaveLength(1)
-    selectDay('2026-03-08')
-    expect(ui.control('range-hint').textContent).toBe('再选最后一天')
-    selectDay('2026-03-08')
-    expect(ui.control('range-from-time').getAttribute('aria-invalid')).toBe('true')
-    expect(ui.requests).toHaveLength(1)
-    ui.click('range-to-time')
-    expect(ui.control('filter-options').children).toHaveLength(25)
-    ui.press('filter-options', 'Escape')
-    expect(ui.document.activeElement).toBe(ui.control('range-to-time'))
-    expect(ui.control('custom-range').hidden).toBe(false)
-    ui.click('range-from-time')
-    ui.press('filter-options', 'ArrowUp')
-    ui.press('filter-options', 'Enter')
-    ui.click('apply-clock')
-    expect(ui.params(1)).toEqual({ from: '2026-03-08T06:00:00.000Z', to: '2026-03-09T04:00:00.000Z', bucket: 'hour', via: 'through' })
-    expect(ui.document.activeElement).toBe(ui.control('period-custom'))
-    ui.click('period-custom')
-    ui.click('range-this-month')
-    expect(ui.params(2)).toEqual({ from: '2026-03-01T05:00:00.000Z', to: '2026-03-09T04:00:00.000Z', bucket: 'day', via: 'through' })
-    ui.click('period-custom')
-    ui.control('recent-hours').value = '721'
-    ui.press('recent-hours', 'Enter')
-    expect(ui.control('recent-hours').getAttribute('aria-invalid')).toBe('true')
-    expect(ui.requests).toHaveLength(3)
-    ui.control('recent-hours').value = '6'
-    ui.press('recent-hours', 'Enter')
-    expect(ui.params(3)).toEqual({ from: '2026-03-08T21:00:00.000Z', to: '2026-03-09T03:00:00.000Z', bucket: 'hour', via: 'through' })
-    expect(ui.control('custom-period-label').textContent).toBe('近 6 小时')
-  })
-
-  test('keeps only the latest summary and rejects late rows from a changed scope', async () => {
-    const ui = dashboardHarness()
-    ui.click('period-30d')
-    ui.click('period-today')
+    const ui = dashboardHarness('?view=requests&period=90d&sourceId=local&agent=codex&model=gpt-5&metric=speed&split=agent&chart=line&bucket=week&heat=cost', { preferences })
+    const firstParams = { sourceId: 'local', agent: 'codex', model: 'gpt-5', period: '90d', bucket: 'week' }
+    expect(ui.params(0)).toEqual(firstParams)
+    ui.press('view-requests', 'ArrowRight')
     expect(ui.requests[0].init.signal?.aborted).toBe(true)
-    ui.requests[0].pending.reject(new Error('synthetic late failure'))
-    await Bun.sleep(0)
-    expect(ui.control('results').attributes.get('aria-busy')).toBe('true')
-    expect(ui.params(2)).toEqual({ via: 'through', period: 'today', bucket: 'hour' })
-    await ui.reply(2, { range, sources: [{ ...windows, name: '今日结果' }] })
-    await ui.reply(1, { range, sources: [{ ...windows, name: '迟到结果' }] })
-    expect(ui.sourceCards()[0].children[0].textContent).toBe('今日结果')
-    expect(ui.control('results').attributes.get('aria-busy')).toBe('false')
-    expect(ui.control('x-axis').children.map(label => label.textContent)).toEqual(['08', '09'])
-    ui.click('view-details')
-    expect(ui.params(3)).toEqual({ period: 'today', summary: '1' })
-    ui.change('via', 'all')
-    expect(ui.params(4)).not.toHaveProperty('via')
-    expect(ui.requests[3].init.signal?.aborted).toBe(true)
-    await ui.reply(3, { rows: [row], nextPage: null })
-    expect(ui.control('detail-rows').children).toHaveLength(0)
-    await ui.reply(4, {}, 500)
-    expect(ui.control('results').hidden).toBe(true)
-    expect(ui.control('billing').hidden).toBe(true)
+    expect(ui.document.activeElement).toBe(ui.control('view-sessions'))
+    expect(ui.endpoint(1)).toBe('usage/sessions')
+    expect(ui.params(1)).toEqual({ period: '7d', summary: '1' })
+    expect(ui.control('model').hidden).toBe(true)
+    expect(ui.control('agent').hidden).toBe(false)
+    await ui.reply(1, sessionData())
+    ui.click('period-30d')
+    ui.change('agent', 'agent:claude')
+    const sessionRequest = ui.pending('usage/sessions')
+    expect(ui.params(sessionRequest)).toEqual({ agent: 'claude', period: '30d', summary: '1' })
+    await ui.reply(sessionRequest, sessionData(sessionRows, { agent: 'claude' }))
+    ui.click('week-calls')
+    ui.click('session-top-cost')
+    expect(ui.search()).toMatchObject({ view: 'sessions', period: '30d', agent: 'claude', week: 'calls', top: 'cost' })
+    ui.press('view-sessions', 'End')
+    expect(ui.control('view-context').getAttribute('aria-selected')).toBe('true')
+    expect(ui.control('model').hidden).toBe(false)
+    ui.click('view-requests')
+    expect(ui.params(ui.pending('usage'))).toEqual(firstParams)
+    expect(ui.search()).toMatchObject({ view: 'requests', metric: 'speed', split: 'agent', chart: 'line', bucket: 'week', heat: 'cost' })
+    ui.back()
+    expect(ui.control('view-context').getAttribute('aria-selected')).toBe('true')
+    ui.back()
+    expect(ui.search()).toMatchObject({ view: 'sessions', period: '30d', agent: 'claude', week: 'calls', top: 'cost' })
+    const reopened = dashboardHarness(ui.location.search, { preferences })
+    reopened.click('view-requests')
+    expect(reopened.params(reopened.pending('usage'))).toEqual(firstParams)
+  })
+
+  test('renders the native metric strip, three trend splits and sortable model timing samples', async () => {
+    const ui = dashboardHarness('?view=requests')
+    await loadRequests(ui)
+    const strip = ui.control('request-strip')
+    expect(strip.children).toHaveLength(5)
+    expect(strip.children.every(tile => tile.classList.contains('metric-block'))).toBe(true)
+    expect(tileValue(ui, 'request-strip', 0)).toBe('2.5K')
+    expect(part(strip.children[0], '.metric-value').getAttribute('data-exact')).toContain('2,458')
+    expect(tileValue(ui, 'request-strip', 1)).toBe('5')
+    expect(tileValue(ui, 'request-strip', 2)).toBe('$0.101+')
+    expect(tileValue(ui, 'request-strip', 3)).toBe('10.5%')
+    expect(strip.children[4].textContent).toContain('Samples 2')
+    expect(ui.control('request-trend').parentElement).toBe(ui.control('request-rank').parentElement)
+    expect(ui.control('request-trend').parentElement?.className).toBe('request-trend-body')
+    const rankNames = () => ui.control('request-rank').children.map(item => part(item, '.rank-name').textContent)
+    expect(rankNames()).toEqual(['claude-sonnet-4-6', 'gpt-5-mini', 'gpt-5'])
+    expect(ui.control('request-rank').children.every(item => item.getAttribute('role') === 'listitem')).toBe(true)
+    const bars = part(ui.control('request-trend'), '.trend-bars')
+    expect(bars.children).toHaveLength(2)
+    expect(bars.children[1].children.reduce((sum, piece) => sum + Number.parseFloat(piece.style.height), 0)).toBeCloseTo(100)
+    const requestsBefore = ui.requests.length
+    ui.click('split-agent')
+    expect(rankNames()).toEqual(['Claude Code', 'Codex'])
+    ui.click('split-device')
+    expect(rankNames()).toEqual(['Windows fixture', 'Local hub'])
+    ui.click('metric-flow')
+    expect(rankNames()).toEqual(['Local hub', 'Windows fixture'])
+    expect(part(ui.control('request-rank').children[0], '.rank-note').textContent).toContain('↑')
+    expect(part(ui.control('request-rank').children[0], '.rank-value').textContent).toBe('3.5 KB')
+    ui.click('metric-ttft')
+    expect(rankNames()).toEqual(['Windows fixture', 'Local hub'])
+    expect(part(ui.control('request-rank').children[0], '.rank-value').textContent).toBe('2.0 s')
+    ui.click('metric-speed')
+    expect(part(ui.control('request-rank').children[0], '.rank-value').textContent).toMatch(/^≥100/u)
+    expect(ui.control('request-trend').querySelectorAll('.trend-mark').length).toBeGreaterThan(0)
+    expect(ui.requests).toHaveLength(requestsBefore)
+    const speedNames = () => tableRows(ui, 'speed-table').map(item => item.children[0].textContent)
+    expect(speedNames()).toEqual(['gpt-5-mini', 'gpt-5', 'claude-sonnet-4-6'])
+    expect(tableRows(ui, 'speed-table').at(-1)!.children[1].textContent).toBe('—')
+    ui.click('speed-sort-rankTps')
+    expect(speedNames()).toEqual(['gpt-5', 'gpt-5-mini', 'claude-sonnet-4-6'])
+    expect(ui.document.activeElement).toBe(ui.control('speed-sort-rankTps'))
+    expect(ui.control('speed-sort-rankTps').parentElement?.getAttribute('aria-sort')).toBe('ascending')
+  })
+
+  test('selects and clears a rank filter without losing the device, period or other facet options', async () => {
+    const ui = dashboardHarness('?view=requests&sourceId=local&agent=codex&period=90d')
+    await loadRequests(ui, usageData({ sourceId: 'local', agent: 'codex' }))
+    const rank = 'request-rank-model-gpt-5'
+    ui.click(rank)
+    expect(ui.document.activeElement).toBe(ui.control('model'))
+    expect(ui.params(ui.pending('usage'))).toEqual({ sourceId: 'local', agent: 'codex', model: 'gpt-5', period: '90d' })
+    await ui.reply(ui.pending('usage'), usageData({ sourceId: 'local', agent: 'codex', model: 'gpt-5' }))
+    expect(ui.control(rank).getAttribute('aria-pressed')).toBe('true')
+    ui.click('model')
+    expect(pickerValues(ui)).toContain('model:gpt-5-mini')
+    ui.press('filter-query', 'Escape')
+    ui.click(rank)
+    expect(ui.params(ui.pending('usage'))).toEqual({ sourceId: 'local', agent: 'codex', period: '90d' })
+  })
+
+  test('distinguishes unpublished device data from a published interval with zero matching requests', async () => {
+    const ui = dashboardHarness(`?view=requests&sourceId=${waitingId}`)
+    await ui.reply(0, usageData({ sourceId: waitingId }))
+    expect(tileValue(ui, 'request-strip', 0)).toBe('—')
+    expect(ui.control('request-trend').textContent).toContain('Preparing usage data')
+    await ui.reply(ui.pending('usage/hours'), { range, rows: [], nextPage: null })
+    expect(ui.control('hours-table').textContent).toContain('No hourly totals')
+    ui.change('source', 'local')
+    ui.change('model', 'model:other')
+    await ui.reply(ui.pending('usage'), usageData({ sourceId: 'local', model: 'other' }))
+    expect(tileValue(ui, 'request-strip', 0)).toBe('0')
+    expect(tileValue(ui, 'request-strip', 1)).toBe('0')
+    expect(tileValue(ui, 'request-strip', 3)).toBe('—')
+    expect(tileValue(ui, 'request-strip', 4)).toBe('—')
+  })
+
+  test('preserves the inspected chart bucket and focus across chart types and drills a full hour', async () => {
+    const ui = dashboardHarness('?view=requests&chart=invalid&bucket=hour')
+    const data = usageData()
+    const to = '2026-11-27T01:37:00.000Z'
+    await loadRequests(ui, { ...data, range: { ...range, to }, buckets: [data.buckets[0], { ...data.buckets[1], to }] })
+    const plot = ui.control('request-trend-plot')
+    plot.focus()
+    ui.press(plot, 'Home')
+    const inspected = plot.getAttribute('aria-valuetext')
+    expect(plot.getAttribute('aria-valuenow')).toBe('1')
+    const before = ui.requests.length
+    ui.click('chart-line')
+    const line = ui.control('request-trend-plot')
+    expect(ui.document.activeElement).toBe(line)
+    expect(line.getAttribute('aria-valuetext')).toBe(inspected)
+    expect(line.querySelectorAll('.trend-line').length).toBeGreaterThan(1)
+    expect(ui.requests).toHaveLength(before)
+    ui.press(line, 'End')
+    expect(line.getAttribute('aria-valuenow')).toBe('2')
+    ui.click('chart-bars')
+    expect(ui.control('request-trend-plot').getAttribute('aria-valuenow')).toBe('2')
+    ui.click('request-trend-drill')
+    expect(ui.params(ui.pending('usage'))).toEqual({ period: 'custom', from: middle, to: range.to })
+    expect(ui.control('period-custom').getAttribute('aria-pressed')).toBe('true')
+    expect(ui.document.activeElement).toBe(ui.control('period-custom'))
+  })
+
+  test('uses independent annual heatmap data and preserves its position across metrics and date drilling', async () => {
+    const ui = dashboardHarness('?view=requests&sourceId=local&agent=codex&model=gpt-5&period=30d')
+    await ui.reply(0, usageData({ sourceId: 'local', agent: 'codex', model: 'gpt-5' }))
+    const annual = ui.pending('usage/heatmap')
+    expect(ui.params(annual)).toEqual({ sourceId: 'local', agent: 'codex', model: 'gpt-5' })
+    const data = yearData()
+    await ui.reply(annual, data)
+    await ui.reply(ui.pending('usage/hours'), hourlyData())
+    const grid = part(ui.control('year-heatmap'), '.year-grid')
+    expect(grid.querySelectorAll('.heatmap-cell')).toHaveLength(data.days.length)
+    expect(data.days.length).toBeGreaterThanOrEqual(365)
+    expect(ui.control('year-cell-0').style.gridArea).toBe('2 / 2')
+    expect(ui.control('year-cell-7').style.gridArea).toBe('2 / 3')
+    expect(ui.control('year-cell-0').getAttribute('data-level')).toBe('4')
+    ui.control('year-cell-0').focus()
+    ui.press('year-cell-0', 'ArrowDown')
+    expect(ui.document.activeElement).toBe(ui.control('year-cell-1'))
+    ui.control('year-heatmap').scrollLeft = 50
+    ui.control('year-heatmap').dispatchEvent(new Event('scroll'))
+    const before = ui.requests.length
+    ui.click('heat-cost')
+    expect(ui.control('year-cell-0').hasAttribute('data-unknown')).toBe(false)
+    expect(ui.control('year-cell-1').hasAttribute('data-unknown')).toBe(true)
+    expect(ui.control('year-heatmap').scrollLeft).toBe(50)
+    expect(ui.control('year-cell-1').tabIndex).toBe(0)
+    expect(ui.requests).toHaveLength(before)
+    ui.click('year-cell-1')
+    expect(ui.params(ui.pending('usage'))).toMatchObject({ sourceId: 'local', agent: 'codex', model: 'gpt-5', period: 'custom',
+      from: data.days[1].from, to: new Date(data.days[1].to).toISOString() })
+    await ui.reply(ui.pending('usage'), usageData({ sourceId: 'local', agent: 'codex', model: 'gpt-5' }))
+    expect(ui.params(ui.pending('usage/heatmap'))).toEqual({ sourceId: 'local', agent: 'codex', model: 'gpt-5' })
+  })
+
+  test('renders lifetime session metrics, cached zero activity, all model ranks and anonymous paginated rows', async () => {
+    const ui = dashboardHarness('?view=sessions&model=gpt-5')
+    expect(ui.endpoint(0)).toBe('usage/sessions')
+    expect(ui.params(0)).toEqual({ period: '7d', summary: '1' })
+    const data = sessionData([{ ...sessionRows[0], title: 'synthetic private title' }, sessionRows[1]])
+    await ui.reply(0, data)
+    expect(ui.requests).toHaveLength(1)
+    expect(ui.control('session-strip').children).toHaveLength(6)
+    expect(tileValue(ui, 'session-strip', 0)).toBe('2')
+    expect(tileValue(ui, 'session-strip', 4)).toBe('0 s')
+    expect(tileValue(ui, 'session-strip', 5)).toBe('0')
+    expect(ui.control('session-strip').children[4].textContent).toContain('2 of 3')
+    expect(ui.control('session-model-rows').children).toHaveLength(3)
+    expect(ui.control('detail-rows').textContent).toContain('Anonymous session')
+    expect(ui.control('detail-rows').textContent).not.toContain('synthetic private title')
+    const [zero, unknown] = ui.control('detail-rows').children
+    expect(part(zero, '.session-tokens').children[0].textContent).toBe('20')
+    expect(part(zero, '.stat-fee').textContent).toBe('$0.000')
+    expect(part(unknown, '.stat-fee').textContent).toBe('—')
+    expect(ui.control('session-grain-note').textContent).toContain('when it occurred')
+    ui.click('session-top-cost')
+    expect(ui.control('session-top-rows').children).toHaveLength(1)
+    ui.click('session-metric-count')
+    expect(ui.control('session-grain-note').textContent).toContain('last active hour')
+    ui.press('session-trend-plot', 'Home')
+    const inspected = ui.control('session-trend-plot').getAttribute('aria-valuetext')
+    const summary = ui.control('session-strip').textContent
+    ui.click('rows-next')
+    const page = ui.pending('usage/sessions')
+    expect(ui.params(page)).toEqual({ period: '7d', page: 'session-cursor' })
+    expect(ui.control('rows-next').disabled).toBe(true)
+    await ui.reply(page, { range, rows: [pricedSession(999, 0.125)], nextPage: null })
+    expect(ui.control('rows-page').textContent).toBe('Page 2')
+    expect(ui.control('session-strip').textContent).toBe(summary)
+    expect(ui.control('session-trend-plot').getAttribute('aria-valuetext')).toBe(inspected)
+    expect(ui.control('rows-next').disabled).toBe(true)
+    ui.click('rows-previous')
+    expect(ui.params(ui.pending('usage/sessions'))).toEqual({ period: '7d' })
+    await ui.reply(ui.pending('usage/sessions'), { range, rows: sessionRows, nextPage: 'session-cursor' })
+    expect(ui.control('rows-page').textContent).toBe('Page 1')
+  })
+
+  test('navigates session model ranking into the request tab with device, agent and period intact', async () => {
+    const ui = dashboardHarness(`?view=sessions&period=30d&sourceId=${remoteId}&agent=claude`)
+    await ui.reply(0, sessionData(sessionRows, { sourceId: remoteId, agent: 'claude' }))
+    expect(tileValue(ui, 'session-strip', 4)).toBe('—')
+    expect(tileValue(ui, 'session-strip', 5)).toBe('—')
+    const model = part(ui.control('session-model-rows').children[0], '.group-link')
+    ui.click(model)
+    expect(ui.params(ui.pending('usage'))).toEqual({ sourceId: remoteId, agent: 'claude', model: 'claude-sonnet-4-6', period: '30d' })
+    expect(ui.control('model').hidden).toBe(false)
+    expect(ui.search()).toMatchObject({ view: 'requests', sourceId: remoteId, agent: 'claude', model: 'claude-sonnet-4-6' })
+  })
+
+  test('draws a full weekday-hour grid and retains the keyboard-selected slot when changing its metric', async () => {
+    const ui = dashboardHarness('?view=sessions')
+    await ui.reply(0, sessionData())
+    const grid = part(ui.control('week-heatmap'), '.week-grid')
+    expect(grid.querySelectorAll('.heatmap-cell')).toHaveLength(168)
+    expect(ui.control('week-zone').textContent).toBe(range.timeZone)
+    expect(ui.control('week-cell-15').tabIndex).toBe(0)
+    expect(ui.control('week-cell-15').getAttribute('data-level')).toBe('4')
+    expect(ui.control('week-cell-24').style.gridArea).toBe('2 / 2')
+    ui.control('week-cell-15').focus()
+    ui.press('week-cell-15', 'ArrowRight')
+    expect(ui.document.activeElement).toBe(ui.control('week-cell-16'))
+    ui.click('week-calls')
+    expect(ui.control('week-cell-16').tabIndex).toBe(0)
+    expect(ui.control('week-point').textContent).toContain('10')
+    expect(ui.control('week-cell-16').getAttribute('data-level')).toBe('4')
+    expect(ui.search().week).toBe('calls')
+    expect(ui.requests).toHaveLength(1)
+  })
+
+  test('shows context prompt/output/cache/compaction coverage separately for each agent', async () => {
+    const ui = dashboardHarness('?view=context')
+    expect(ui.params(0)).toEqual({ period: '7d' })
+    await ui.reply(0, usageData())
+    expect(ui.requests).toHaveLength(1)
+    const [claude, codex] = ui.control('context-cards').children
+    expect(part(claude, '.context-head').textContent).toContain('Claude Code')
+    expect(part(codex, '.context-head').textContent).toContain('Codex')
+    const facts = (card: Control) => card.querySelectorAll('.context-fact').map(fact => fact.children[1].textContent)
+    expect(facts(claude)).toEqual(['40', '—', '2.1K', '0×', '100', '—'])
+    expect(facts(codex)).toEqual(['48', '10.5%', '270', '0.2×', '2', '0'])
+    expect(codex.textContent).toContain('3 of 3')
+    expect(claude.textContent).toContain('No compaction samples')
+    expect(part(codex, '.context-spark').querySelectorAll('.trend-line')).toHaveLength(2)
+    ui.change('agent', 'agent:claude')
+    expect(ui.params(ui.pending('usage'))).toEqual({ agent: 'claude', period: '7d' })
+    await ui.reply(ui.pending('usage'), usageData({ agent: 'claude' }))
+    expect(ui.control('context-cards').children).toHaveLength(1)
+    ui.click('agent')
+    expect(pickerValues(ui)).toContain('agent:codex')
+  })
+
+  test('declares the native split layout, five request metrics, two-column sessions and responsive narrow grids', () => {
+    const { document, control } = documentHarness(dashboardHtml)
+    const requestBody = part(control('requests'), '.request-trend-body')
+    expect(requestBody.children.map(node => node.id)).toEqual(['request-trend', 'request-rank'])
+    expect(part(control('sessions'), '.session-grid').children).toHaveLength(4)
+    expect(control('request-strip').classList.contains('requests-strip')).toBe(true)
+    expect(document.querySelectorAll('[role="tabpanel"]')).toHaveLength(4)
+    const css = read('ui/dashboard/dashboard.css')
+    expect(css).toMatch(/\.requests-strip[^{}]*\{[^}]*grid-template-columns:\s*repeat\(5,/u)
+    expect(css).toMatch(/\.request-trend-body\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+\d+px/u)
+    expect(css).toMatch(/\.session-grid\s*\{[^}]*grid-template-columns:\s*repeat\(2,/u)
+    expect(css).toMatch(/\.year-grid\s*\{[^}]*repeat\(53,/u)
+    expect(css).toMatch(/\.week-grid\s*\{[^}]*repeat\(24,/u)
+    expect(css).toMatch(/@media[^{}]*\{[\s\S]*?\.request-trend-body\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/u)
+    expect(css).toMatch(/@media[^{}]*\{[\s\S]*?\.session-grid\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\);/u)
+  })
+
+  test('preserves successful requests when annual or hourly reads fail and retries their own scopes', async () => {
+    const ui = dashboardHarness('?view=requests&period=24h&sourceId=local')
+    await ui.reply(0, usageData({ sourceId: 'local' }))
+    const year = ui.pending('usage/heatmap')
+    const hourly = ui.pending('usage/hours')
+    await ui.reply(year, { error: { code: 'private-message' } }, 500)
+    await ui.reply(hourly, { error: { code: 'query_token_invalid' } }, 403)
+    expect(ui.control('results').hidden).toBe(false)
+    expect(ui.control('results').getAttribute('aria-busy')).toBe('false')
+    expect(tileValue(ui, 'request-strip', 1)).toBe('3')
+    expect(ui.control('year-retry').hidden).toBe(false)
+    expect(ui.control('year-notice').textContent).not.toContain('private-message')
+    expect(ui.control('hours-reload').hidden).toBe(false)
+    expect(ui.control('hours-retry').hidden).toBe(true)
+    expect(ui.control('notice').textContent).toBe('')
+    ui.click('year-retry')
+    expect(ui.params(ui.pending('usage/heatmap'))).toEqual({ sourceId: 'local' })
+    await ui.reply(ui.pending('usage/heatmap'), yearData())
+    expect(ui.control('year-retry').hidden).toBe(true)
+    ui.click('hours-reload')
+    expect(ui.location.reloads).toBe(1)
+  })
+
+  test('keeps same-filter annual data and hourly rows visible after a secondary refresh failure', async () => {
+    const ui = dashboardHarness('?view=requests&period=7d')
+    await loadRequests(ui)
+    ui.control('year-cell-1').focus()
+    const selection = ui.control('year-point').textContent
+    const firstHour = tableRows(ui, 'hours-table')[0].textContent
+    ui.click('refresh')
+    await ui.reply(ui.pending('usage'), usageData())
+    expect(ui.control('year-point').textContent).toBe(selection)
+    expect(tableRows(ui, 'hours-table')[0].textContent).toBe(firstHour)
+    await ui.reply(ui.pending('usage/heatmap'), {}, 500)
+    await ui.reply(ui.pending('usage/hours'), {}, 500)
+    expect(ui.control('year-notice').textContent).toContain('last successful result')
+    expect(ui.control('hours-notice').textContent).toContain('last successful result')
+    expect(ui.control('year-point').textContent).toBe(selection)
+    expect(tableRows(ui, 'hours-table')[0].textContent).toBe(firstHour)
+    expect(ui.control('notice').textContent).toBe('')
+    ui.click('hours-retry')
+    expect(ui.params(ui.pending('usage/hours'))).toEqual({ period: '7d' })
+    await ui.reply(ui.pending('usage/hours'), hourlyData(null, 3))
+    expect(ui.control('hours-notice').textContent).toBe('')
+    expect(tableRows(ui, 'hours-table')[0].textContent).toContain('Windows fixture')
+  })
+
+  test('keeps the loaded session summary and rows when the next cursor expires its query authorization', async () => {
+    const ui = dashboardHarness('?view=sessions&period=30d')
+    await ui.reply(0, sessionData())
+    const summary = ui.control('session-strip').textContent
+    const rows = ui.control('detail-rows').textContent
+    ui.click('rows-next')
+    await ui.reply(ui.pending('usage/sessions'), {}, 403)
+    expect(ui.control('rows-page').textContent).toBe('Page 1')
+    expect(ui.control('session-strip').textContent).toBe(summary)
+    expect(ui.control('detail-rows').textContent).toBe(rows)
+    expect(ui.control('rows-reload').hidden).toBe(false)
+    expect(ui.control('rows-retry').hidden).toBe(true)
+    expect(ui.control('notice').textContent).toBe('')
+    ui.click('rows-reload')
+    expect(ui.location.reloads).toBe(1)
+  })
+
+  test('advances hourly cursor pages after temporary failures and refreshes an invalid cursor', async () => {
+    const ui = dashboardHarness('?view=requests&period=today')
+    await loadRequests(ui)
+    const summary = ui.control('request-strip').textContent
+    ui.click('hours-next')
+    const page = ui.pending('usage/hours')
+    expect(ui.params(page)).toEqual({ period: 'today', page: 'hour-cursor' })
+    await ui.reject(page)
+    expect(ui.control('hours-page').textContent).toBe('Page 1')
+    expect(ui.control('hours-next').disabled).toBe(true)
+    await ui.retryPending()
+    const retry = ui.pending('usage/hours')
+    expect(ui.requests[retry].path).toBe(ui.requests[page].path)
+    await ui.reply(retry, hourlyData('hour-cursor-2', 3))
+    expect(ui.control('hours-page').textContent).toBe('Page 2')
+    expect(tableRows(ui, 'hours-table')[0].textContent).toContain('Windows fixture')
+    expect(ui.control('request-strip').textContent).toBe(summary)
+    ui.click('hours-next')
+    await ui.reply(ui.pending('usage/hours'), { error: { code: 'invalid_page' } }, 400)
+    expect(ui.params(ui.pending('usage'))).toEqual({ period: 'today' })
+    await loadRequests(ui)
+    expect(ui.control('hours-page').textContent).toBe('Page 1')
+  })
+
+  test('retains the last successful read time and cancels obsolete reads on filter, tab and visibility changes', async () => {
+    const ui = dashboardHarness('?view=requests')
+    await loadRequests(ui)
+    const timestamp = ui.control('read-at').dateTime
+    ui.setClock('2026-11-27T10:02:00.000Z')
+    ui.click('refresh')
+    expect(ui.control('results').hidden).toBe(false)
+    expect(ui.control('results').getAttribute('aria-busy')).toBe('true')
+    await ui.reply(ui.pending('usage'), {}, 500)
+    expect(ui.control('read-at').dateTime).toBe(timestamp)
+    expect(ui.control('notice').textContent).toContain('last successful result')
     expect(ui.control('retry').hidden).toBe(false)
     ui.click('retry')
-    const newRange = { ...range, to: '2026-11-27T02:30:00.000Z' }
-    await ui.reply(5, { range: newRange, sources: [local] })
-    expect(ui.params(6)).toEqual({ period: 'today', summary: '1' })
-    await ui.reply(6, { rows: [{ ...row, sourceId: local.id }], nextPage: 'next' })
-    ui.click('next-rows')
-    ui.click('view-overview')
-    ui.click('view-details')
-    await ui.reply(7, { rows: [], nextPage: null })
-    expect(ui.control('rows-notice').textContent).toBe('')
-    expect(ui.control('detail-rows').children).toHaveLength(1)
-    expect(ui.control('current-page').textContent).toBe('第 1 页')
-  })
-
-  test('retains the successful read time separately from yesterday’s interval on refresh failure', async () => {
-    const yesterday = { ...range, from: '2026-11-26T00:00:00.000Z', to: '2026-11-26T02:00:00.000Z' }
-    const ui = dashboardHarness(`?${new URLSearchParams({ period: 'custom', from: yesterday.from, to: yesterday.to })}`)
-    await ui.reply(0, { range: yesterday, sources: [{ ...local, buckets: [] }] })
-    expect(ui.control('read-at').dateTime).toBe(observedAt)
-    const originalRange = ui.control('range-label').textContent
-    expect(originalRange).toBe('11月26日 08:00 – 10:00')
-    expect(ui.control('read-at').textContent).toBe('18:00:00')
-    const later = '2026-11-27T11:00:00.000Z'
-    ui.setClock(later)
-    ui.click('refresh')
-    await ui.reply(1, {}, 500)
-    expect(ui.control('results').hidden).toBe(false)
-    expect(ui.control('notice').textContent).toContain('上次成功读取')
-    expect(ui.control('kpi-tokens').textContent).toBe('23')
-    expect(ui.control('range-label').textContent).toBe(originalRange)
-    expect(ui.control('read-at').dateTime).toBe(observedAt)
-    ui.click('retry')
-    await ui.reply(2, { range: yesterday, sources: [{ ...local, buckets: [] }] })
+    const stale = ui.pending('usage')
+    ui.change('model', 'model:gpt-5')
+    expect(ui.requests[stale].init.signal?.aborted).toBe(true)
+    const latest = ui.pending('usage')
+    await ui.reply(stale, usageData())
+    expect(ui.control('results').hidden).toBe(true)
+    await ui.reply(latest, usageData({ model: 'gpt-5' }))
+    const annual = ui.pending('usage/heatmap')
+    const hourly = ui.pending('usage/hours')
+    ui.click('view-sessions')
+    expect(ui.requests[annual].init.signal?.aborted).toBe(true)
+    expect(ui.requests[hourly].init.signal?.aborted).toBe(true)
+    await ui.reply(annual, yearData())
+    await ui.reply(hourly, hourlyData())
+    const session = ui.pending('usage/sessions')
+    ui.visibility(false)
+    expect(ui.requests[session].init.signal?.aborted).toBe(true)
+    expect(ui.control('results').getAttribute('aria-busy')).toBe('false')
+    ui.visibility(true)
+    await ui.reply(ui.pending('usage/sessions'), sessionData())
+    expect(ui.control('sessions').hidden).toBe(false)
     expect(ui.control('notice').textContent).toBe('')
-    expect(ui.control('read-at').dateTime).toBe(later)
-    expect(ui.control('range-label').textContent).toBe(originalRange)
   })
 
-  test('reads host units and total currency independently while keeping source, trend selection and cursor page', async () => {
-    const ui = dashboardHarness('?sourceId=local', true)
-    const values = { ...totals, input: 123_456, output: 0, calls: 1000, cost: 0.00012, unpriced: 1 }
-    const source = { ...local, totals: values, models: [{ model: '', totals: values }], buckets: buckets.map(bucket => ({ ...bucket, totals: values })) }
-    const visible = { event: 'visibility', data: { visible: true } }
-    ui.bridge(visible, { postMessage() {} })
-    ui.bridge(visible, undefined, 'https://other.example')
-    expect(ui.messages.map(item => item.method)).toEqual(['hello'])
-    await ui.reply(0, { range, sources: [source] })
-    expect(ui.control('kpi-tokens').textContent).toBe('123K')
-    expect(ui.control('kpi-calls').textContent).toBe('1000')
-    expect(ui.control('billed').textContent).toBe('$0.00012')
-    ui.control('plot').dispatchEvent(Object.assign(new Event('keydown'), { key: 'Home' }))
-    part(ui.control('model-rows').children[0], 'model-disclosure').dispatchEvent(new Event('click'))
-    ui.click('view-details')
-    const sample = { ...pricedSession(123_456, 0.00012), sourceId: 'local' }
-    await ui.reply(1, { rows: [sample], nextPage: 'cursor' })
-    ui.click('next-rows')
-    await ui.reply(2, { rows: [sample], nextPage: null })
-    expect(ui.params(2)).toMatchObject({ period: '7d', sourceId: 'local', page: 'cursor' })
-    expect(part(ui.control('detail-rows').children[0], 'session-tokens').children[0].attributes.get('data-exact')).toBe('token 123,456')
-
-    ui.bridge({ id: ui.messages[0].id, result: { dark: false, lang: 'zh', visible: true } })
+  test('bounds retries, cancels sleeping retries and offers reload for invalid query credentials', async () => {
+    const ui = dashboardHarness('?view=sessions')
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await ui.reply(ui.pending('usage/sessions'), {}, 503)
+      await ui.retryPending()
+    }
+    await ui.reply(ui.pending('usage/sessions'), {}, 503)
+    expect(ui.requests).toHaveLength(4)
+    expect(ui.timers.size).toBe(0)
+    expect(ui.control('retry').hidden).toBe(false)
+    ui.click('retry')
+    await ui.reply(ui.pending('usage/sessions'), {}, 503)
+    expect(ui.timers.size).toBe(1)
+    ui.click('period-24h')
     await Bun.sleep(0)
-    expect(ui.messages[1]).toMatchObject({ method: 'read', params: { name: 'usage:day' } })
+    expect(ui.timers.size).toBe(0)
+    expect(ui.params(ui.pending('usage/sessions'))).toEqual({ period: '24h', summary: '1' })
+    await ui.reply(ui.pending('usage/sessions'), {}, 403)
+    expect(ui.control('reload').hidden).toBe(false)
+    expect(ui.control('retry').hidden).toBe(true)
+    ui.click('reload')
+    expect(ui.location.reloads).toBe(1)
+    const invalid = dashboardHarness('?view=context', { token: 'invalid' })
+    await Bun.sleep(0)
+    expect(invalid.requests).toHaveLength(0)
+    expect(invalid.control('reload').hidden).toBe(false)
+  })
+
+  test('clears an unavailable device selection and retains the current period', async () => {
+    const ui = dashboardHarness(`?view=requests&period=90d&sourceId=${remoteId}&model=gpt-5`)
+    await ui.reply(0, { error: { code: 'source_not_found' } }, 404)
+    expect(ui.params(ui.pending('usage'))).toEqual({ period: '90d', model: 'gpt-5' })
+    await ui.reply(ui.pending('usage'), usageData({ model: 'gpt-5' }))
+    expect(ui.control('source').value).toBe('')
+    expect(ui.search().sourceId).toBeUndefined()
+    expect(ui.control('notice').textContent).toContain('Showing all sources')
+  })
+
+  test('falls back from a rejected explicit grain while preserving time and dimension filters', async () => {
+    const ui = dashboardHarness('?view=requests&period=all&bucket=hour&agent=codex')
+    expect(ui.params(0)).toEqual({ period: 'all', bucket: 'hour', agent: 'codex' })
+    await ui.reply(0, { error: { code: 'bucket_range_too_large' } }, 400)
+    expect(ui.params(ui.pending('usage'))).toEqual({ period: 'all', agent: 'codex' })
+    await ui.reply(ui.pending('usage'), { ...usageData({ agent: 'codex' }), grain: 'week' })
+    expect(ui.control('grain').textContent).toBe('Weekly')
+    expect(ui.params(ui.pending('usage/hours'))).toEqual({ period: 'all', agent: 'codex' })
+    expect(ui.params(ui.pending('usage/heatmap'))).toEqual({ agent: 'codex' })
+  })
+
+  test('validates custom whole-hour controls in the center timezone and handles the skipped DST hour', async () => {
+    const from = '2026-03-08T05:00:00.000Z'
+    const to = '2026-03-09T04:00:00.000Z'
+    const ui = dashboardHarness(`?${new URLSearchParams({ view: 'requests', period: 'custom', from, to })}`)
+    await ui.reply(0, { ...usageData(), range: { from, to, timeZone: 'America/New_York' } })
+    ui.click('period-custom')
+    expect(ui.control('custom-range').hidden).toBe(false)
+    const count = ui.requests.length
+    ui.change('range-from-time', '02:00')
+    ui.click('apply-clock')
+    expect(ui.control('range-from-time').getAttribute('aria-invalid')).toBe('true')
+    expect(ui.control('range-error').textContent).toContain('invalid')
+    expect(ui.requests).toHaveLength(count)
+    ui.change('range-from-time', '03:00')
+    ui.click('apply-clock')
+    expect(ui.params(ui.pending('usage'))).toEqual({ period: 'custom', from: '2026-03-08T07:00:00.000Z', to })
+    expect(ui.control('custom-range').hidden).toBe(true)
+    const recent = dashboardHarness()
+    await recent.reply(0, usageData())
+    recent.click('period-custom')
+    recent.input('recent-hours', '1.5')
+    recent.click('apply-hours')
+    expect(recent.control('recent-hours').getAttribute('aria-invalid')).toBe('true')
+    recent.input('recent-hours', '24')
+    recent.press('recent-hours', 'Enter')
+    expect(recent.params(recent.pending('usage'))).toEqual({ period: 'custom', from: '2026-11-26T10:00:00.000Z', to: observedAt })
+  })
+
+  test('formats native count and price boundaries while host unit and currency changes keep the cursor page', async () => {
+    const ui = dashboardHarness('?view=sessions&sourceId=local', { embedded: true, lang: 'zh-CN' })
+    ui.bridge({ id: ui.messages[0].id, result: { dark: true, lang: 'zh-TW', visible: true } })
+    await Bun.sleep(0)
+    expect(ui.document.documentElement.dataset.theme).toBe('dark')
     expect(ui.displayReads[0].init.headers).toEqual({ 'X-Magpie-Usage-Query': queryToken })
-    await ui.replyDisplay(0, true)
-    ui.bridge({ id: ui.messages[1].id, result: { currency: 'cny', rate: 0 } })
-    await Bun.sleep(0)
-    expect(ui.control('kpi-tokens').textContent).toBe('12.3 万')
-    expect(part(ui.control('detail-rows').children[0], 'stat-fee').textContent).toBe('$0.00012')
-    ui.bridge(visible)
-    ui.bridge(visible)
-    await ui.replyDisplay(2, true)
-    await ui.replyDisplay(1, false)
-    ui.bridge({ id: ui.messages[3].id, result: { currency: 'cny', rate: 7 } })
-    ui.bridge({ id: ui.messages[2].id, result: { currency: 'usd', rate: 7 } })
-    await Bun.sleep(0)
-    expect(ui.control('kpi-tokens').textContent).toBe('12.3 万')
-    expect(ui.control('billed').textContent).toBe('¥0.00084')
-    expect(part(ui.control('detail-rows').children[0], 'session-tokens').children[0].textContent).toBe('12.3 万')
-    expect(part(ui.control('detail-rows').children[0], 'stat-fee').textContent).toBe('¥0.00084')
-    expect(ui.control('current-page').textContent).toBe('第 2 页')
-    expect(ui.control('plot').attributes.get('aria-valuenow')).toBe('1')
-    expect(part(ui.control('model-rows').children[0], 'model-details').hidden).toBe(false)
-    expect(ui.control('source').value).toBe('local')
-    expect(ui.requests).toHaveLength(3)
-    ui.click('metric-cost')
-    expect(ui.control('y-axis').children[0].textContent).toBe('¥0.00')
-    ui.bridge(visible)
-    await ui.replyDisplay(3, null)
-    ui.bridge({ id: ui.messages[4].id, result: { currency: 'usd', rate: 7 } })
-    await Bun.sleep(0)
-    expect(ui.control('kpi-tokens').textContent).toBe('12.3 万')
-    expect(ui.control('billed').textContent).toBe('$0.00012')
-    expect(part(ui.control('detail-rows').children[0], 'stat-fee').textContent).toBe('$0.00012')
-    ui.bridge(visible)
-    await ui.replyDisplay(4, false)
-    ui.bridge({ id: ui.messages[5].id, result: { currency: 'cny', rate: 7 } })
-    await Bun.sleep(0)
-    expect(ui.control('kpi-tokens').textContent).toBe('123K')
-    expect(ui.control('billed').textContent).toBe('¥0.00084')
-  })
-
-  test('applies native Chinese count thresholds and keeps the native yuan symbol at large amounts', async () => {
-    const ui = dashboardHarness('?view=details', true)
-    ui.bridge({ id: ui.messages[0].id, result: { dark: false, lang: 'zh-TW', visible: true } })
-    await Bun.sleep(0)
     await ui.replyDisplay(0, true)
     ui.bridge({ id: ui.messages[1].id, result: { currency: 'cny', rate: 2 } })
     await Bun.sleep(0)
-    const values = { ...totals, input: 123_456_789, output: 0, cost: 55_000_500, unpriced: 1 }
-    await ui.reply(0, { range, sources: [{ ...local, totals: values, models: [{ model: 'fixture', totals: values }], buckets: [{ ...buckets[0], totals: values }] }] })
-    const sizes = [9999, 10_000, 100_000_000, 0]
-    const prices = [4999.995, 5000, 50_000_000, null]
-    await ui.reply(1, { rows: sizes.map((input, index) => pricedSession(input, prices[index])), nextPage: null })
-    const rendered = ui.control('detail-rows').children
-    const cells = rendered.map(item => part(item, 'stat-fee'))
-    expect(rendered.slice(0, 3).map(item => part(item, 'session-tokens').children[0].textContent)).toEqual(['9999', '1 萬', '1 億'])
-    expect(cells.map(item => item.textContent)).toEqual(['¥9999.99', '¥10000.00', '¥100000000.00', '—'])
-    expect(ui.control('kpi-tokens').textContent).toBe('1.23 億')
-    expect(ui.control('billed').textContent).toBe('¥110001000.00')
-    ui.click('metric-cost')
-    expect(ui.sourceCards()[0].children[1].textContent).toBe('¥110001000.00')
-    expect(part(ui.control('model-rows').children[0], 'stat-fee').textContent).toBe('¥110001000.00+')
-    expect(ui.control('y-axis').children[0].textContent).toBe('¥110001000')
-    expect(ui.control('plot').attributes.get('aria-valuetext')).toContain('¥110001000.00 已計價')
+    const rows = [pricedSession(9999, 0), pricedSession(10_000, 0.125), pricedSession(100_000_000, null)]
+    await ui.reply(ui.pending('usage/sessions'), sessionData(rows))
+    const rendered = () => ui.control('detail-rows').children
+    expect(rendered().map(item => part(item, '.session-tokens').children[0].textContent)).toEqual(['9999', '1 萬', '1 億'])
+    expect(rendered().map(item => part(item, '.stat-fee').textContent)).toEqual(['¥0.000', '¥0.250', '—'])
+    ui.click('rows-next')
+    await ui.reply(ui.pending('usage/sessions'), { range, rows: [pricedSession(123_456, 0.00012)], nextPage: null })
+    expect(part(rendered()[0], '.session-tokens').children[0].textContent).toBe('12.3 萬')
+    ui.bridge({ event: 'theme', data: { dark: false, lang: 'en' } }, { postMessage() {} })
+    expect(ui.document.documentElement.dataset.theme).toBe('dark')
     ui.bridge({ event: 'theme', data: { dark: false, lang: 'en' } })
-    expect(ui.control('kpi-tokens').textContent).toBe('123M')
-  })
-
-  test('matches native count and price boundaries in session summary cells', async () => {
-    const ui = dashboardHarness('?view=details')
-    const sizes = [999, 1000, 100_000, 1_000_000, 10_000_000, 1_200_000_000, 9999, 10_000, 100_000_000]
-    const prices = [0, 0.125, 0.00012, 12.3, null, Number.MIN_VALUE, 1, 0.001, 0.25]
-    await ui.reply(0, { range, sources: [local, windows] })
-    await ui.reply(1, { rows: sizes.map((input, index) => pricedSession(input, prices[index])), nextPage: null })
-    const rendered = ui.control('detail-rows').children
-    expect(rendered.map(item => part(item, 'session-tokens').children[0].textContent)).toEqual(
-      ['999', '1.0K', '100K', '1.0M', '10M', '1.20B', '10.0K', '10.0K', '100M'])
-    expect(rendered.map(item => part(item, 'stat-fee').textContent)).toEqual(['$0.000', '$0.125', '$0.00012', '$12.30', '—', '$4.9e-324', '$1.00', '$0.001', '$0.250'])
-  })
-
-  test('bounds automatic query retries and offers page reload for expired credentials on either endpoint', async () => {
-    const ui = dashboardHarness('?view=details')
-    for (let attempt = 0; attempt < 3; attempt++) {
-      await ui.reply(attempt, {}, 503)
-      await ui.retryPending()
-    }
-    await ui.reply(3, {}, 503)
-    expect(ui.timers.size).toBe(0)
-    ui.click('retry')
-    await ui.reply(4, {}, 403)
-    expect(ui.control('reload').hidden).toBe(false)
-    ui.click('reload')
-    expect(ui.location.reloads).toBe(1)
-    ui.click('refresh')
-    await ui.reply(5, { range, sources: [local] })
-    await ui.reply(6, {}, 403)
-    expect(ui.control('rows-reload').hidden).toBe(false)
-    ui.click('rows-reload')
-    expect(ui.location.reloads).toBe(2)
-  })
-
-  test('recovers a refresh and a session page after transient reload errors without changing the query', async () => {
-    const ui = dashboardHarness('?period=today&view=details')
-    const data = { range, sources: [local, windows] }
-    await ui.reply(0, data)
-    await ui.reply(1, { range, rows: [row], nextPage: 'cursor' })
-    ui.click('next-rows')
-    ui.requests[2].pending.reject(new TypeError('synthetic network interruption'))
-    await Bun.sleep(0)
-    expect(ui.control('current-page').textContent).toBe('第 1 页')
-    expect(ui.control('detail-rows').children).toHaveLength(1)
-    await ui.retryPending()
-    expect(ui.requests[3].path).toBe(ui.requests[2].path)
-    await ui.reply(3, {}, 502)
-    await ui.retryPending()
-    expect(ui.requests[4].path).toBe(ui.requests[2].path)
-    await ui.reply(4, { rows: [row], nextPage: null })
-    expect(ui.control('current-page').textContent).toBe('第 2 页')
-    expect(ui.control('rows-reload').hidden).toBe(true)
-    ui.click('refresh')
-    await ui.reply(5, {}, 504)
-    expect(ui.control('results').getAttribute('aria-busy')).toBe('true')
-    expect(ui.control('detail-rows').children).toHaveLength(1)
-    await ui.retryPending()
-    expect(ui.requests[6].path).toBe(ui.requests[5].path)
-    await ui.reply(6, data)
-    await ui.reply(7, { range, rows: [row], nextPage: null })
-    expect(ui.control('notice').textContent).toBe('')
-    expect(ui.control('rows-reload').hidden).toBe(true)
-  })
-
-  test('cancels sleeping retries when the summary or session filters change', async () => {
-    const ui = dashboardHarness('?view=details')
-    await ui.reply(0, {}, 503)
-    expect(ui.timers.size).toBe(1)
-    ui.click('period-today')
-    await Bun.sleep(0)
-    expect(ui.timers.size).toBe(0)
+    expect(ui.document.documentElement.dataset.theme).toBe('light')
+    expect(part(rendered()[0], '.session-tokens').children[0].textContent).toBe('123K')
+    expect(part(rendered()[0], '.stat-fee').textContent).toBe('¥0.00024')
+    expect(ui.control('source').value).toBe('local')
     expect(ui.requests).toHaveLength(2)
-    await ui.reply(1, { range, sources: [local, windows] })
-    await ui.reply(2, {}, 503)
-    expect(ui.timers.size).toBe(1)
-    ui.change('source', windows.id)
+  })
+
+  test('keeps the latest independent currency and unit reads through out-of-order host replies', async () => {
+    const ui = dashboardHarness('?view=sessions&sourceId=local', { embedded: true, lang: 'zh-CN' })
+    ui.bridge({ id: ui.messages[0].id, result: { dark: false, lang: 'zh', visible: true } })
     await Bun.sleep(0)
-    expect(ui.timers.size).toBe(0)
-    expect(ui.requests).toHaveLength(4)
-    expect(ui.params(3)).toMatchObject({ period: 'today', sourceId: windows.id })
-    await ui.reply(3, { rows: [row], nextPage: null })
-    expect(ui.control('rows-retry').hidden).toBe(true)
+    await ui.replyDisplay(0, false)
+    ui.bridge({ id: ui.messages[1].id, result: { currency: 'usd', rate: 0 } })
+    await ui.reply(ui.pending('usage/sessions'), sessionData())
+    ui.click('rows-next')
+    await ui.reply(ui.pending('usage/sessions'), { range, rows: [pricedSession(123_456, 0.00012)], nextPage: null })
+    const visible = { event: 'visibility', data: { visible: true } }
+    ui.bridge(visible)
+    ui.bridge(visible)
+    await Bun.sleep(0)
+    await ui.replyDisplay(2, true)
+    ui.bridge({ id: ui.messages[3].id, result: { currency: 'cny', rate: 7 } })
+    await ui.replyDisplay(1, false)
+    ui.bridge({ id: ui.messages[2].id, result: { currency: 'usd', rate: 0 } })
+    await Bun.sleep(0)
+    const row = ui.control('detail-rows').children[0]
+    expect(part(row, '.session-tokens').children[0].textContent).toBe('12.3 万')
+    expect(part(row, '.stat-fee').textContent).toBe('¥0.00084')
+    expect(ui.control('rows-previous').disabled).toBe(false)
+    expect(ui.control('rows-next').disabled).toBe(true)
+    expect(ui.control('source').value).toBe('local')
+    expect(ui.requests).toHaveLength(2)
   })
 })
 
@@ -1081,6 +1037,16 @@ describe('diagnostic page', () => {
     expect(control('failure-label').hidden).toBe(false)
     expect(control('failure').textContent).toContain('核对中心本机网关')
     expect(control('retry-row').hidden).toBe(false)
+  })
+
+  test('shows actionable database recovery details for the hub and local collector', async () => {
+    const { control } = mount('', async () => Response.json({ schema: 'magpie-usage-hub/status-v1', role: 'center', phase: 'ready',
+      failure: { stage: 'state', code: 'ledger_version_unsupported' }, collectorPhase: 'blocked',
+      collectorFailure: { stage: 'state', code: 'aggregate_rebuild_failed' } }))
+    await Bun.sleep(0)
+    expect(control('failure-label').hidden).toBe(false)
+    expect(control('failure').textContent).toContain('中心数据库不可用，请保留现有数据')
+    expect(control('collector-failure').textContent).toContain('请保留现有数据，核对本机汇总库')
   })
 
   test('pauses polling when hidden, ignores late responses and preserves the last successful status on error', async () => {

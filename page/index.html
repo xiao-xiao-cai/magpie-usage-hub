@@ -62,26 +62,28 @@
           <div class="config-row"><dt data-t="Last checked">Last checked</dt><dd id="source-report-attempt">—</dd></div>
           <div class="config-row"><dt data-t="Last caught up">Last caught up</dt><dd id="source-report-synced">—</dd></div>
         </dl>
-        <p id="source-report-hint" class="config-card-body feedback" role="status" hidden></p>
-        <p id="source-report-cleanup" class="config-card-body feedback" role="status" hidden></p>
+        <p id="source-report-hint" class="config-card-body notice" role="status" hidden></p>
+        <p id="source-report-cleanup" class="config-card-body notice" role="status" hidden></p>
       </div>
     </section>
     <section class="config-group" aria-labelledby="source-enrollment-title">
       <header class="config-group-head" id="source-enrollment-heading" hidden>
         <h2 id="source-enrollment-title" class="group-label" data-t="Enrollment setup">Enrollment setup</h2>
       </header>
-      <form id="source-form" class="panel config-card">
-        <div id="source-enrollment-row" class="form-field config-row" hidden>
-          <div><label for="enrollment-code" data-t="Enrollment code">Enrollment code</label><small id="enrollment-help" data-t="Copy an enrollment code from Sources on the hub. Codes are valid for 10 minutes.">Copy an enrollment code from Sources on the hub. Codes are valid for 10 minutes.</small></div>
-          <input id="enrollment-code" type="password" aria-describedby="enrollment-help" maxlength="1024" placeholder="Paste the enrollment code from the hub" autocomplete="off" spellcheck="false" required data-t-placeholder="Paste the enrollment code from the hub">
+      <form id="source-form">
+        <div class="panel config-card">
+          <div id="source-enrollment-row" class="form-field config-row" hidden>
+            <div><label for="enrollment-code" data-t="Enrollment code">Enrollment code</label><small id="enrollment-help" data-t="Copy an enrollment code from Sources on the hub. Codes are valid for 10 minutes.">Copy an enrollment code from Sources on the hub. Codes are valid for 10 minutes.</small></div>
+            <input id="enrollment-code" type="password" aria-describedby="enrollment-help" maxlength="1024" placeholder="Paste the enrollment code from the hub" autocomplete="off" spellcheck="false" required data-t-placeholder="Paste the enrollment code from the hub">
+          </div>
+          <dl id="source-preview" class="config-rows" hidden>
+            <div class="config-row"><dt data-t="Will connect to">Will connect to</dt><dd><code id="source-preview-address" role="status">—</code></dd></div>
+          </dl>
+          <p id="source-feedback" class="config-card-body notice" role="status" hidden></p>
         </div>
-        <dl id="source-preview" class="config-rows" hidden>
-          <div class="config-row"><dt data-t="Will connect to">Will connect to</dt><dd><code id="source-preview-address" role="status">—</code></dd></div>
-        </dl>
-        <div id="source-enrollment-actions" class="config-card-body config-actions config-actions-end" hidden>
+        <div id="source-enrollment-actions" class="config-actions config-actions-end" hidden>
           <button id="save-source" class="primary" type="submit" disabled data-t="Save and connect">Save and connect</button>
         </div>
-        <p id="source-feedback" class="config-card-body feedback" role="status" hidden></p>
       </form>
     </section>
   </section>

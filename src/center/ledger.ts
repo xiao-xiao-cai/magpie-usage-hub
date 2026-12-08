@@ -1,10 +1,13 @@
 import { Database } from 'bun:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
-import { closeSync, lstatSync, openSync } from 'node:fs'
-import type { Checkpoint, RecoveryReason, PageReceipt, PageSubmission, RecoveryReport } from '../sync/protocol.ts'
+import { StateError } from '../state/errors.ts'
+import { migrateCenter } from '../state/migrations.ts'
+import { assertSqliteHealthy, checkSqliteFiles, removeSqliteRebuildTemps, replaceSqliteDatabase } from '../state/preview-rebuild.ts'
+import { readDigest, readRevision, readPageSubmission, type Checkpoint, type RecoveryReason, type PageReceipt, type PageSubmission, type RecoveryReport } from '../sync/protocol.ts'
 import { summaryId, type Summary } from '../sync/summary.ts'
-import { createCalendar } from './time.ts'
+import { createCalendar, readTimeZone } from './time.ts'
 import type { RuntimeSnapshot } from '../sync/runtime-snapshot.ts'
+import type { SessionActivitySnapshot } from '../sync/session-activity.ts'
 
 type CursorPhase = Exclude<Checkpoint['phase'], 'paused'>
 type SourceRow = {
@@ -28,6 +31,7 @@ type SourceRow = {
   gap_from: string | null
   gap_to: string | null
   runtime_snapshot: string | null
+  activity_snapshot: string | null
 }
 
 type Gap = { missingRows: number; from: string | null; to: string | null }
@@ -50,6 +54,7 @@ export type SourceStatus = {
   gap: Gap | null
   credentialConfigured: boolean
   runtime: RuntimeSnapshot | null
+  activity: SessionActivitySnapshot | null
 }
 
 export type Registration = { id: string; name: string; enabled: boolean; digest: string; seenAt: string | null }
@@ -65,81 +70,18 @@ export class CenterFailure extends Error {
   }
 }
 
-const initialSchema = `
-  CREATE TABLE center_meta (
-    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    id TEXT NOT NULL,
-    manage_revision TEXT NOT NULL,
-    time_zone TEXT NOT NULL
-  ) STRICT;
-  CREATE TABLE sources (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    enabled INTEGER NOT NULL,
-    revision TEXT NOT NULL,
-    phase TEXT NOT NULL DEFAULT 'backfill',
-    cursor TEXT NOT NULL DEFAULT 'start',
-    has_more INTEGER NOT NULL DEFAULT 0,
-    active_generation INTEGER,
-    write_generation INTEGER NOT NULL DEFAULT 1,
-    last_seen_at TEXT,
-    last_synced_at TEXT,
-    last_page_at TEXT,
-    recovery_reason TEXT,
-    missing_rows INTEGER,
-    gap_from TEXT,
-    gap_to TEXT,
-    report_digest TEXT UNIQUE,
-    receipt_revision TEXT,
-    receipt TEXT,
-    runtime_snapshot TEXT
-  ) STRICT;
-  CREATE TABLE usage_buckets (
-    source_id TEXT NOT NULL REFERENCES sources(id),
-    generation INTEGER NOT NULL,
-    bucket_key TEXT NOT NULL,
-    time_ms INTEGER NOT NULL,
-    origin TEXT NOT NULL,
-    agent TEXT NOT NULL,
-    provider TEXT NOT NULL,
-    model TEXT NOT NULL,
-    totals TEXT NOT NULL,
-    session_totals TEXT NOT NULL,
-    PRIMARY KEY (source_id, generation, bucket_key)
-  ) STRICT, WITHOUT ROWID;
-  CREATE INDEX usage_by_time ON usage_buckets (source_id, generation, time_ms);
-  CREATE TABLE session_summaries (
-    source_id TEXT NOT NULL REFERENCES sources(id),
-    generation INTEGER NOT NULL,
-    session_key TEXT NOT NULL,
-    agent TEXT NOT NULL,
-    first_hour INTEGER NOT NULL,
-    last_hour INTEGER NOT NULL,
-    models TEXT NOT NULL,
-    totals TEXT NOT NULL,
-    PRIMARY KEY (source_id, generation, session_key)
-  ) STRICT, WITHOUT ROWID;
-  CREATE INDEX session_by_time ON session_summaries (source_id, generation, last_hour DESC);
-`
+type SourceSeed = Omit<Registration, 'digest'> & { digest: string | null; generation?: number }
 
-function insertRegistration(db: Database, registration: Registration) {
+function insertSource(db: Database, registration: SourceSeed) {
   const { id, name, enabled, digest, seenAt } = registration
-  db.run(`INSERT INTO sources (id, name, enabled, revision, report_digest, last_seen_at)
-    VALUES (?, ?, ?, ?, ?, ?)`, [id, name, Number(enabled), randomUUID(), digest, seenAt])
+  db.run(`INSERT INTO sources (id, name, enabled, revision, report_digest, last_seen_at, write_generation)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`, [id, name, Number(enabled), randomUUID(), digest, seenAt, registration.generation ?? 1])
 }
 
-function protectFile(path: string, creating: boolean): void {
-  if (path === ':memory:') return
-  const existing = lstatSync(path, { throwIfNoEntry: false })
-  if (!existing) {
-    if (!creating) throw new CenterFailure(503, 'ledger_missing')
-    closeSync(openSync(path, 'wx', 0o600))
-    return
-  }
-  if (!existing.isFile() || existing.nlink !== 1 || (process.platform !== 'win32' && (existing.mode & 0o077) !== 0)) {
-    throw new CenterFailure(503, 'ledger_file_unprotected')
-  }
-  if (creating) throw new CenterFailure(409, 'ledger_already_exists')
+export function readSourceName(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const name = value.trim()
+  return name && [...name].length <= 80 && !/[\p{Cc}\p{Cf}]/u.test(name) ? name : null
 }
 
 function describe(source: SourceRow): SourceStatus {
@@ -153,6 +95,7 @@ function describe(source: SourceRow): SourceStatus {
     gap: source.missing_rows === null ? null : { missingRows: source.missing_rows, from: source.gap_from, to: source.gap_to },
     credentialConfigured: source.report_digest !== null,
     runtime: source.runtime_snapshot ? JSON.parse(source.runtime_snapshot) as RuntimeSnapshot : null,
+    activity: source.activity_snapshot ? JSON.parse(source.activity_snapshot) as SessionActivitySnapshot : null,
   }
 }
 
@@ -163,7 +106,7 @@ function centerStore(db: Database, centerId: string, timeZone: string) {
   const allSources = db.query<SourceRow, []>(`
     SELECT * FROM sources ORDER BY id <> 'local', name COLLATE NOCASE, id
   `)
-  const upsertBucket = db.query(`INSERT INTO usage_buckets VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  const upsertBucket = db.query(`INSERT INTO usage_buckets VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (source_id, generation, bucket_key) DO UPDATE SET totals = excluded.totals, session_totals = excluded.session_totals`)
   const upsertSession = db.query(`INSERT INTO session_summaries VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (source_id, generation, session_key) DO UPDATE SET agent = excluded.agent,
@@ -192,7 +135,7 @@ function centerStore(db: Database, centerId: string, timeZone: string) {
         JSON.stringify(row.models), totals).changes
     }
     if (calendar.hourStart(row.hour) !== row.hour) throw new CenterFailure(400, 'invalid_page_row')
-    return upsertBucket.run(sourceId, generation, summaryId(row), row.hour, row.origin, row.agent, row.provider, row.model,
+    return upsertBucket.run(sourceId, generation, summaryId(row), row.hour, row.agent, row.model,
       totals, JSON.stringify(row.sessionTotals)).changes
   }
 
@@ -233,7 +176,8 @@ function centerStore(db: Database, centerId: string, timeZone: string) {
       to: missing.max_ms === null ? null : new Date(calendar.weekHour(missing.max_ms).end).toISOString() }
   }
 
-  const commit = db.transaction((page: PageSubmission, digest?: string): PageReceipt => {
+  const commit = db.transaction((submission: PageSubmission, digest?: string): PageReceipt => {
+    const page = readPageSubmission(submission)
     if (digest !== undefined && authenticate(digest) !== page.sourceId) throw new CenterFailure(403, 'source_mismatch')
     const current = source(page.sourceId)
     if (current.enabled && current.receipt_revision === page.revision && current.receipt) {
@@ -252,8 +196,11 @@ function centerStore(db: Database, centerId: string, timeZone: string) {
     let removed = 0
     for (const row of upserts) upserted += storeUsage(sourceId, generation, row)
     for (const row of removals) {
-      removed += 'sessionKey' in row ? removeSession.run(sourceId, generation, row.sessionKey).changes
-        : removeBucket.run(sourceId, generation, summaryId(row)).changes
+      if ('sessionKey' in row) removed += removeSession.run(sourceId, generation, row.sessionKey).changes
+      else {
+        if (calendar.hourStart(row.hour) !== row.hour) throw new CenterFailure(400, 'invalid_page_row')
+        removed += removeBucket.run(sourceId, generation, summaryId(row)).changes
+      }
     }
     const publish = !hasMore && record.phase !== 'sync'
     const gap = publish && record.phase === 'rebuilding'
@@ -266,8 +213,10 @@ function centerStore(db: Database, centerId: string, timeZone: string) {
       publish ? 'sync' : record.phase, publish ? generation : record.active_generation,
       publish ? null : record.recovery_reason, gap.missingRows, gap.from, gap.to, sourceId])
     if (publish) clearGenerations(sourceId, generation, true)
-    db.run('UPDATE sources SET receipt_revision = ?, runtime_snapshot = COALESCE(?, runtime_snapshot) WHERE id = ?',
-      [revision, page.runtime ? JSON.stringify(page.runtime) : null, sourceId])
+    db.run(`UPDATE sources SET receipt_revision = ?, runtime_snapshot = COALESCE(?, runtime_snapshot),
+      activity_snapshot = CASE WHEN ? THEN ? ELSE activity_snapshot END WHERE id = ?`,
+    [revision, page.runtime ? JSON.stringify(page.runtime) : null, Number(page.activity !== undefined),
+      page.activity ? JSON.stringify(page.activity) : null, sourceId])
     const receipt = { checkpoint: checkpoint(sourceId), upserted, removed }
     db.run('UPDATE sources SET receipt = ? WHERE id = ?', [JSON.stringify({ pageHash: hashPage(page), receipt }), sourceId])
     return receipt
@@ -354,7 +303,7 @@ function centerStore(db: Database, centerId: string, timeZone: string) {
     assertRevision(edit.revision)
     if (edit.action === 'create') {
       if (getSource.get(edit.registration.id)) throw new CenterFailure(409, 'source_id_in_use')
-      insertRegistration(db, edit.registration)
+      insertSource(db, edit.registration)
     } else {
       const record = source(edit.id)
       if (edit.action === 'update') {
@@ -379,42 +328,164 @@ function centerStore(db: Database, centerId: string, timeZone: string) {
   }
 }
 
-export const ledgerVersion = 6
+export const ledgerVersion = 8
 
-export function openCenterLedger(path: string, timeZone = 'Asia/Shanghai') {
-  protectFile(path, false)
+// Fingerprints of the released v6 and preview v7 schema SQL, normalized for whitespace and case.
+const legacySchemas = new Map([
+  [6, '7b4f0b35172c37c04e2179f7494d400e3a75f3ff0bdd3c5a759176767e91aa30'],
+  [7, 'd205d5178fbed66bf1852d896de731c3ff22efc19ef877f805d1fcc2a8c032d0'],
+])
+
+type ExpectedCenter = { id: string; registrations: readonly Registration[] }
+type CenterIdentity = { id: string; timeZone: string; sources: (SourceSeed & { generation: number })[] }
+
+function databaseVersion(db: Database) {
+  return db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version ?? 0
+}
+
+function readCenterIdentity(db: Database, timeZone?: string, expected?: ExpectedCenter): CenterIdentity {
+  const invalid = () => new CenterFailure(503, 'ledger_invalid')
+  const version = databaseVersion(db)
+  if (version !== ledgerVersion) {
+    const schema = db.query<{ sql: string }, []>(`SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL
+      AND substr(name, 1, 7) <> 'sqlite_' ORDER BY name`).all().map(({ sql }) => sql.replace(/\s+/gu, '').toLowerCase())
+    if (legacySchemas.get(version) !== createHash('sha256').update(JSON.stringify(schema)).digest('hex')) {
+      throw new CenterFailure(503, version ? 'ledger_version_unsupported' : 'ledger_initialization_incomplete')
+    }
+  }
+  const metadata = db.query<{ singleton: number; id: string; manage_revision: string; time_zone: string }, []>(
+    'SELECT singleton, id, manage_revision, time_zone FROM center_meta').all()
+  const meta = metadata[0]
+  if (metadata.length !== 1 || !meta || meta.singleton !== 1 || !readRevision(meta.id)
+    || !readRevision(meta.manage_revision) || !readTimeZone(meta.time_zone)) throw invalid()
+  if (expected && expected.id !== meta.id) throw new CenterFailure(503, 'ledger_identity_mismatch')
+  if (timeZone !== undefined && timeZone !== meta.time_zone) throw new CenterFailure(503, 'ledger_timezone_mismatch')
+  const sources = db.query<Pick<SourceRow, 'id' | 'name' | 'enabled' | 'report_digest' | 'revision' | 'write_generation'>, []>(
+    'SELECT id, name, enabled, report_digest, revision, write_generation FROM sources').all()
+  const ids = new Set<string>()
+  const digests = new Set<string>()
+  const seeds: CenterIdentity['sources'] = []
+  for (const row of sources) {
+    if ((row.id !== 'local' && !readRevision(row.id)) || ids.has(row.id) || !readSourceName(row.name)
+      || (row.enabled !== 0 && row.enabled !== 1) || !readRevision(row.revision)
+      || !Number.isSafeInteger(row.write_generation) || row.write_generation < 1) throw invalid()
+    const digest = row.report_digest
+    if (row.id === 'local' ? digest !== null : !digest || readDigest(digest) !== digest || digests.has(digest)) throw invalid()
+    ids.add(row.id)
+    if (digest) digests.add(digest)
+    seeds.push({ id: row.id, name: row.name, enabled: row.enabled === 1, digest, seenAt: null, generation: row.write_generation })
+  }
+  if (!ids.has('local')) throw invalid()
+  if (expected?.registrations.length) {
+    const registered = new Map(seeds.filter(row => row.id !== 'local').map(row => [row.id, row.digest]))
+    if (registered.size !== expected.registrations.length
+      || expected.registrations.some(row => registered.get(row.id) !== row.digest)) {
+      throw new CenterFailure(503, 'ledger_identity_mismatch')
+    }
+  }
+  return { id: meta.id, timeZone: meta.time_zone, sources: seeds }
+}
+
+function initializeCenter(db: Database, centerId: string, timeZone: string, sources: SourceSeed[]) {
+  migrateCenter(db)
+  if (databaseVersion(db) !== ledgerVersion) throw new CenterFailure(503, 'ledger_initialization_incomplete')
+  db.transaction(() => {
+    db.run('INSERT INTO center_meta (singleton, id, manage_revision, time_zone) VALUES (1, ?, ?, ?)',
+      [centerId, randomUUID(), timeZone])
+    for (const source of sources) insertSource(db, source)
+  }).immediate()
+}
+
+function openDatabase(path: string): Database {
+  if (!checkSqliteFiles(path)) throw new CenterFailure(503, 'ledger_missing')
   const db = new Database(path, { create: false })
+  try { db.exec('PRAGMA trusted_schema = OFF; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;') }
+  catch (error) { db.close(true); throw error }
+  return db
+}
+
+function ledgerFailure(error: unknown): CenterFailure {
+  if (error instanceof CenterFailure) return error
+  if (error instanceof Error && error.message === 'ledger_version_unsupported') return new CenterFailure(503, error.message)
+  if (error instanceof StateError && (error.code === 'ledger_file_unprotected' || error.code === 'state_directory_unprotected')) {
+    return new CenterFailure(503, error.code)
+  }
+  return new CenterFailure(503, 'ledger_invalid')
+}
+
+export function isInitializedCenterLedger(path: string, expected?: ExpectedCenter): boolean {
+  let db: Database | undefined
   try {
-    const version = db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version
-    if (version !== ledgerVersion) throw new CenterFailure(503, version ? 'ledger_version_unsupported' : 'ledger_initialization_incomplete')
-    const meta = db.query<{ id: string; time_zone: string }, []>('SELECT id, time_zone FROM center_meta WHERE singleton = 1').get()
-    if (!meta || !db.query("SELECT id FROM sources WHERE id = 'local'").get()) throw new CenterFailure(503, 'ledger_invalid')
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;')
-    if (timeZone !== meta.time_zone) throw new CenterFailure(503, 'ledger_timezone_mismatch')
-    return centerStore(db, meta.id, timeZone)
+    db = openDatabase(path)
+    if (!legacySchemas.has(databaseVersion(db))) {
+      // Retention verifies the migration journal in query-only mode.
+      db.exec('PRAGMA query_only = ON')
+      migrateCenter(db)
+    }
+    readCenterIdentity(db, undefined, expected)
+    assertSqliteHealthy(db)
+    return true
+  } catch { return false }
+  finally { db?.close(true) }
+}
+
+// Production opens and rebuilds occur under the state directory role lock.
+export function openCenterLedger(path: string, timeZone = 'Asia/Shanghai', expected?: ExpectedCenter) {
+  let db: Database | undefined
+  try {
+    db = openDatabase(path)
+    if (legacySchemas.has(databaseVersion(db))) {
+      db.close(true)
+      db = undefined
+      replaceSqliteDatabase(path, (next, previous) => {
+        if (!previous || !legacySchemas.has(databaseVersion(previous))) throw new CenterFailure(503, 'ledger_version_unsupported')
+        const identity = readCenterIdentity(previous, timeZone, expected)
+        // A new generation invalidates any pending contribution page from the old ledger.
+        for (const source of identity.sources) {
+          const generation = source.generation + 1
+          if (!Number.isSafeInteger(generation)) throw new CenterFailure(503, 'ledger_invalid')
+          source.generation = generation
+        }
+        initializeCenter(next, identity.id, identity.timeZone, identity.sources)
+        readCenterIdentity(next, timeZone, expected)
+      })
+      db = openDatabase(path)
+    }
+    if (databaseVersion(db) === 0) throw new CenterFailure(503, 'ledger_initialization_incomplete')
+    assertSqliteHealthy(db)
+    migrateCenter(db)
+    if (databaseVersion(db) !== ledgerVersion) throw new CenterFailure(503, 'ledger_version_unsupported')
+    const identity = readCenterIdentity(db, timeZone, expected)
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;')
+    removeSqliteRebuildTemps(path)
+    return centerStore(db, identity.id, identity.timeZone)
   } catch (error) {
-    db.close()
-    throw error
+    db?.close(true)
+    throw ledgerFailure(error)
   }
 }
 
 export function createCenterLedger(path: string, centerId: string = randomUUID(), registrations: Registration[] = [], local = true,
   timeZone = 'Asia/Shanghai') {
-  protectFile(path, true)
-  const db = new Database(path, { create: path === ':memory:' })
+  const sources = [{ id: 'local', name: '中心本机', enabled: local, digest: null, seenAt: null }, ...registrations]
+  if (path !== ':memory:') {
+    try {
+      if (checkSqliteFiles(path)) throw new CenterFailure(409, 'ledger_already_exists')
+      replaceSqliteDatabase(path, (next, previous) => {
+        if (previous) throw new CenterFailure(409, 'ledger_already_exists')
+        initializeCenter(next, centerId, timeZone, sources)
+        readCenterIdentity(next, timeZone, { id: centerId, registrations })
+      })
+      return openCenterLedger(path, timeZone, { id: centerId, registrations })
+    } catch (error) { throw ledgerFailure(error) }
+  }
+  const db = new Database(path)
   try {
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;')
-    db.transaction(() => {
-      db.exec(initialSchema)
-      db.run('INSERT INTO center_meta VALUES (1, ?, ?, ?)', [centerId, randomUUID(), timeZone])
-      db.run('INSERT INTO sources (id, name, enabled, revision) VALUES (?, ?, ?, ?)',
-        ['local', '中心本机', Number(local), randomUUID()])
-      for (const registration of registrations) insertRegistration(db, registration)
-      db.exec(`PRAGMA user_version = ${ledgerVersion}`)
-    }).immediate()
+    db.exec('PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;')
+    initializeCenter(db, centerId, timeZone, sources)
     return centerStore(db, centerId, timeZone)
   } catch (error) {
-    db.close()
+    db.close(true)
     throw error
   }
 }

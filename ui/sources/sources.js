@@ -197,9 +197,10 @@
   }
 
   function receiverNotice(next) {
-    message('sources-notice', failureMessage(next.ledgerIssue) ?? (next.receiverStatus === 'unavailable'
+    const failure = failureMessage(next.ledgerIssue)
+    message('sources-notice', failure ?? (next.receiverStatus === 'unavailable'
       ? () => t('The reporting listener is unavailable. Retrying the saved port.') : next.accepting ? '' : () => t('Enable source reporting in Hub settings.')),
-      next.receiverStatus === 'unavailable' ? 'error' : undefined)
+      failure || next.receiverStatus === 'unavailable' ? 'error' : undefined)
   }
 
   async function loadSources() {
@@ -259,7 +260,7 @@
       if (byId('sources-notice').hasAttribute('data-poll-error')) message('sources-notice', '')
       if (JSON.stringify(next) !== JSON.stringify(previous)) {
         present(next)
-        if (next.receiverStatus !== previous.receiverStatus || next.accepting !== previous.accepting) receiverNotice(next)
+        if (next.receiverStatus !== previous.receiverStatus || next.accepting !== previous.accepting || next.ledgerIssue !== previous.ledgerIssue) receiverNotice(next)
         controls()
       }
     } catch (error) {
