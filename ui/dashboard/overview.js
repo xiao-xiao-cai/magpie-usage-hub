@@ -32,10 +32,12 @@ const overviewPage = (() => {
       fact('Available models', runtime?.modelCount), fact('Available providers', runtime?.providerCount))
     node.append(capacity)
     const sample = element('p', runtime?.sampledAt ? t('Sampled at {time}', { time: timeFormats.full.format(Date.parse(runtime.sampledAt)) }) : t('No runtime sample'), 'device-meta')
-    node.append(sample)
 
     const usage = element('div', undefined, 'device-usage')
+    const info = element('div', undefined, 'device-usage-info')
     const values = element('div', undefined, 'device-usage-values')
+    info.append(sample, values)
+    usage.append(info)
     if (source.hasPublishedData) {
       const requests = countNode('strong', source.totals.calls, 'Requests')
       const detail = element('span', t('Requests'), 'muted')
@@ -43,13 +45,14 @@ const overviewPage = (() => {
       const secondary = element('div', undefined, 'device-usage-secondary')
       secondary.append(countNode('span', tokens(source.totals), 'Tokens (incl. cache)'), element('span', t('Tokens'), 'muted'), feeNode(source.totals))
       values.append(secondary)
-      usage.append(values)
       if (source.buckets.length) {
         const peak = Math.max(0, ...source.buckets.map(bucket => bucket.totals.calls))
-        usage.append(sparkline(source.buckets.map(bucket => bucket.totals.calls), t('Request trend · Peak {value}', { value: number.format(peak) })))
+        const trend = element('div', undefined, 'device-usage-chart')
+        trend.append(sparkline(source.buckets.map(bucket => bucket.totals.calls), t('Request trend · Peak {value}', { value: number.format(peak) })))
+        usage.append(trend)
       }
     } else {
-      usage.append(element('span', t(upgradeStates.includes(state) ? 'No published records yet' : 'Preparing usage data'), 'muted'))
+      values.append(element('div', t(upgradeStates.includes(state) ? 'No published records yet' : 'Preparing usage data'), 'muted'))
     }
     node.append(usage)
 
@@ -78,5 +81,15 @@ const overviewPage = (() => {
     byId('device-cards').replaceChildren(...data.sources.map(source => card(source, data.range)))
   }
 
-  return { render }
+  function renderLoading() {
+    byId('device-empty').hidden = true
+    byId('device-summary').textContent = ''
+    byId('device-cards').replaceChildren(...Array.from({ length: state.sourceId ? 1 : 2 }, () => {
+      const card = element('article', undefined, 'panel device-card skeleton-card')
+      card.append(skeleton('sk-title'), skeleton('sk-line'), skeleton('sk-line short'))
+      return card
+    }))
+  }
+
+  return { render, renderLoading }
 })()

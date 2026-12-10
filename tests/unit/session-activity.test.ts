@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
-import { collectSessionActivity, readSessionActivity, type SessionActivitySnapshot } from '../../src/sync/session-activity.ts'
+import { collectSessionActivity, collectSessionTitles, readSessionActivity, type SessionActivitySnapshot } from '../../src/sync/session-activity.ts'
 import { ProtocolFailure } from '../../src/sync/protocol.ts'
 
 const to = '2026-12-08'
@@ -254,4 +254,47 @@ test('oversized native CLI output is rejected by the process cap', async () => {
   expect(await waitForResult()).toBeNull()
   expect(calls).toHaveLength(1)
   expect(await children[0].exited).not.toBe(0)
+})
+
+test('native conversation titles follow per-agent consent and refresh after revocation', async () => {
+  let allowed = true
+  let elapsed = 0
+  const clock = spyOn(performance, 'now').mockImplementation(() => nativeNow() + elapsed)
+  restore.push(() => clock.mockRestore())
+  const calls = stubCli(args => {
+    if (args[1] === 'read') return reply(allowed
+      ? 'Agents found later: not read\n  on   Codex (codex)\n  off  Claude Code (claude)'
+      : 'Agents found later: not read\n  off  Codex (codex)\n  off  Claude Code (claude)')
+    return reply(JSON.stringify([
+      { agent: 'codex', app: 'orca', id: 'synthetic-id', title: '  Plan\nnext step ', cwd: 'fixture-path', resume: 'fixture-command',
+        subagents: [{ id: 'synthetic-child', title: 'Review' }] },
+      { agent: 'codex', id: 'synthetic-long', title: '测'.repeat(200) },
+      { agent: 'claude', id: 'synthetic-denied', title: 'Denied title' },
+      { agent: 'codex', id: 'synthetic-empty', title: '' },
+    ]))
+  })
+  expect(collectSessionTitles(role.signal)).toBeUndefined()
+  await waitFor(() => collectSessionTitles(role.signal) !== undefined)
+  expect(collectSessionTitles(role.signal)).toEqual([
+    { agent: 'codex', app: 'orca', id: 'synthetic-id', title: 'Plan next step' },
+    { agent: 'codex', app: 'orca', id: 'synthetic-child', title: 'Review' },
+    { agent: 'codex', id: 'synthetic-long', title: '测'.repeat(160) + '…' },
+  ])
+  expect(calls.map(call => call.args.slice(1))).toEqual([
+    ['sessions', 'read'], ['sessions', '--limit', '2147483647', '--json'], ['sessions', 'read'],
+  ])
+  allowed = false
+  elapsed = 5 * 60_000
+  await waitFor(() => collectSessionTitles(role.signal) === null)
+  expect(calls).toHaveLength(4)
+})
+
+test('a permission change during title sampling discards the native titles', async () => {
+  let checks = 0
+  stubCli(args => args[1] === 'read'
+    ? reply(++checks === 1 ? 'Agents found later: read' : 'Agents found later: not read')
+    : reply(JSON.stringify([{ agent: 'codex', id: 'synthetic-id', title: 'Synthetic title' }])))
+  expect(collectSessionTitles(role.signal)).toBeUndefined()
+  await waitFor(() => collectSessionTitles(role.signal) !== undefined)
+  expect(collectSessionTitles(role.signal)).toBeNull()
 })

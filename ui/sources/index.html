@@ -9,12 +9,13 @@
           <button id="add-source" class="primary" type="button" data-t="Add device">Add device</button>
         </div>
       </header>
-      <div id="sources-card" class="panel list-panel config-card">
+      <div id="sources-card" class="panel list-panel config-card" hidden>
         <div id="source-availability" class="config-card-body">
-          <p id="sources-notice" class="notice status-text" role="status" data-tone="pending" data-t="Loading sources…">Loading sources…</p>
+          <p id="sources-notice" class="notice status-text" role="status"></p>
+          <a id="source-settings-link" class="quiet" href="#view=settings" hidden data-t="Open Hub settings">Open Hub settings</a>
           <p id="management-reentry" hidden><button id="resume-management" class="quiet" type="button" data-t="Reopen Sources">Reopen Sources</button></p>
         </div>
-        <div id="sources-empty" class="empty-state" hidden><strong data-t="No sources registered yet">No sources registered yet</strong><p data-t="Select Add device to register the first source.">Select Add device to register the first source.</p></div>
+        <div id="sources-empty" class="empty-state" hidden><strong data-t="No sources registered yet">No sources registered yet</strong><p id="sources-empty-hint" data-t="Select Add device to register the first source.">Select Add device to register the first source.</p></div>
         <ul id="sources-rows" class="source-list" role="list" aria-labelledby="sources-heading" hidden></ul>
       </div>
     </section>
@@ -76,7 +77,7 @@
       </div>
       <section id="source-guide" class="config-group" aria-labelledby="source-guide-title" hidden>
         <header class="config-group-head"><h3 id="source-guide-title" class="group-label" data-t="Set up the source device">Set up the source device</h3></header>
-        <div class="source-guide-body">
+        <div class="config-guide-body">
           <p id="enrollment-instructions" data-t="The enrollment code can be copied after registering the device.">The enrollment code can be copied after registering the device.</p>
           <ol>
             <li data-t="Install Magpie Usage Hub on the source device and select Source.">Install Magpie Usage Hub on the source device and select Source.</li>

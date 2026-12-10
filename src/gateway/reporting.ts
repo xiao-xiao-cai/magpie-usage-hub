@@ -1,6 +1,6 @@
 import { isRecord, readBoundedJson } from '../center/http.ts'
 import { ingestPaths, isReportingIssue, ProtocolFailure, ReportingFailure, readCheckpoint, readPageReceipt,
-  readReportingProtocolRange, readSelectedReportingProtocol, reportingProtocol, reportingProtocolHeaders, selectReportingProtocol,
+  readReportingProtocolRange, readSelectedReportingProtocol, reportingProtocol, reportingProtocolHeaders, selectReportingProtocol, sessionTitleProtocol,
   type PageSubmission, type RecoveryReport } from '../sync/protocol.ts'
 import type { ReportingTarget } from '../sync/runner.ts'
 import { requestDirect } from './direct.ts'
@@ -99,6 +99,7 @@ export function openReportingTarget(baseUrl: URL, key: string, timeoutMs: number
   }
 
   return {
+    get supportsSessionTitles() { return selectedProtocol === sessionTitleProtocol },
     checkpoint() {
       selectedProtocol = undefined
       return decode(call(ingestPaths.checkpoint), ({ payload, headers }) => {
@@ -109,7 +110,12 @@ export function openReportingTarget(baseUrl: URL, key: string, timeoutMs: number
         return checkpoint
       })
     },
-    commit: page => submit(ingestPaths.pages, page, payload => readPageReceipt(payload, page)),
+    async commit(page) {
+      if (page.sessionTitles !== undefined && selectedProtocol !== undefined && selectedProtocol < sessionTitleProtocol) {
+        throw new ReportingFailure('center_update_required')
+      }
+      return submit(ingestPaths.pages, page, payload => readPageReceipt(payload, page))
+    },
     recover: report => submit(ingestPaths.recovery, report, readCheckpoint),
   }
 }

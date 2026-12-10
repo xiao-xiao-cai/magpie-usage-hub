@@ -60,3 +60,10 @@ export const sessionSummaries = sqliteTable('session_summaries', {
   primaryKey({ columns: [table.sourceId, table.generation, table.sessionKey] }),
   index('session_by_time').on(table.sourceId, table.generation, sql`${table.lastHour} DESC`),
 ])
+
+export const sessionTitles = sqliteTable('session_titles', {
+  sourceId: text('source_id').notNull().references(() => sources.id),
+  generation: integer('generation').notNull(),
+  sessionKey: text('session_key').notNull(),
+  title: text('title').notNull(),
+}, table => [primaryKey({ columns: [table.sourceId, table.generation, table.sessionKey] })])

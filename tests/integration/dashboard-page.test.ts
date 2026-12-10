@@ -141,8 +141,13 @@ class Control extends EventTarget {
     contains: (name: string) => this.className.split(/\s+/u).includes(name),
     add: (...names: string[]) => { this.className = [...new Set([...this.className.split(/\s+/u).filter(Boolean), ...names])].join(' ') },
     remove: (...names: string[]) => { this.className = this.className.split(/\s+/u).filter(name => !names.includes(name)).join(' ') },
+    toggle: (name: string, force = !this.classList.contains(name)) => {
+      if (force) this.classList.add(name)
+      else this.classList.remove(name)
+      return force
+    },
   }
-  style = { left: '', right: '', top: '', bottom: '', width: '', height: '', maxWidth: '', maxHeight: '', transform: '', gridArea: '', backgroundColor: '',
+  style = { left: '', right: '', top: '', bottom: '', width: '', height: '', minHeight: '', maxWidth: '', maxHeight: '', transform: '', gridArea: '', backgroundColor: '',
     setProperty: (name: string, value: string) => this.styles.set(name, value), removeProperty: (name: string) => this.styles.delete(name),
     getPropertyValue: (name: string) => this.styles.get(name) ?? '' }
   onFocus?: (control: Control) => void
@@ -283,6 +288,8 @@ function part(row: Control, selector: string) {
 
 function dashboardHarness(search = '', settings: { embedded?: boolean; preferences?: Map<string, string>; token?: string; lang?: string } = {}) {
   const { control, document } = documentHarness(dashboardHtml, settings.token)
+  // Interaction fixtures start after the host has revealed the page.
+  if (!settings.embedded) document.documentElement.hidden = false
   const requests: { path: string; init: RequestInit; pending: PromiseWithResolvers<Response>; settled: boolean }[] = []
   const displayReads: typeof requests = []
   const origin = 'https://fixture.example'
@@ -294,8 +301,9 @@ function dashboardHarness(search = '', settings: { embedded?: boolean; preferenc
   const window = Object.assign(new EventTarget(), { localStorage: storage, sessionStorage: storage, matchMedia,
     parent: { postMessage(message: typeof messages[number]) { messages.push(message) } } })
   if (!settings.embedded) Object.defineProperty(window, 'parent', { value: window })
-  const timers = new Map<number, { fn: () => void; delay: number }>()
+  const timers = new Map<number, { fn: () => void; delay: number; due: number }>()
   let nextTimer = 0
+  let elapsed = 0
   let currentTime = Date.parse(observedAt)
   class Clock extends Date {
     constructor(value?: string | number) { super(value ?? currentTime) }
@@ -307,13 +315,13 @@ function dashboardHarness(search = '', settings: { embedded?: boolean; preferenc
   function navigate(search: string) { location.search = search; location.href = `${origin}/dashboard/${search}` }
   const lang = settings.lang ?? 'en-US'
   runInNewContext(scripts, { window, document, navigator: { language: lang, languages: [lang] }, AbortController, AbortSignal, URL, URLSearchParams,
-    Event, Date: Clock, Intl, location, matchMedia, ResizeObserver: Observer, MutationObserver: Observer,
+    Event, Date: Clock, performance: { now: () => elapsed }, Intl, location, matchMedia, ResizeObserver: Observer, MutationObserver: Observer,
     getComputedStyle: (node: Control) => node.style,
     history: {
       replaceState(_state: unknown, _title: string, search: string) { historyEntries[historyIndex] = search; navigate(search) },
       pushState(_state: unknown, _title: string, search: string) { historyEntries.splice(++historyIndex, Infinity, search); navigate(search) },
     },
-    setTimeout(fn: () => void, delay: number) { timers.set(++nextTimer, { fn, delay }); return nextTimer }, clearTimeout(id: number) { timers.delete(id) },
+    setTimeout(fn: () => void, delay: number) { timers.set(++nextTimer, { fn, delay, due: elapsed + delay }); return nextTimer }, clearTimeout(id: number) { timers.delete(id) },
     fetch(path: string, init: RequestInit) {
       const pending = Promise.withResolvers<Response>()
       const queue = path === '../api/usage-display' ? displayReads : requests
@@ -328,6 +336,22 @@ function dashboardHarness(search = '', settings: { embedded?: boolean; preferenc
       window.dispatchEvent(Object.assign(new Event('message'), { origin: senderOrigin, source: sender, data: { magpie: 1, ...message } }))
     },
     setClock(value: string) { currentTime = Date.parse(value) },
+    async advance(ms: number) {
+      const end = elapsed + ms
+      while (true) {
+        const next = [...timers].filter(([, timer]) => timer.due <= end).sort((a, b) => a[1].due - b[1].due)[0]
+        if (!next) break
+        const [id, timer] = next
+        currentTime += timer.due - elapsed
+        elapsed = timer.due
+        timers.delete(id)
+        timer.fn()
+        await Bun.sleep(0)
+      }
+      currentTime += end - elapsed
+      elapsed = end
+      await Bun.sleep(0)
+    },
     focus() { window.dispatchEvent(new Event('focus')) },
     visibility(visible: boolean) { document.hidden = !visible; document.dispatchEvent(new Event('visibilitychange')) },
     back() { navigate(historyEntries[--historyIndex]); window.dispatchEvent(new Event('popstate')) },
@@ -371,6 +395,276 @@ function tableRows(ui: Harness, id: string) { return part(ui.control(id), 'tbody
 function pickerValues(ui: Harness) { return ui.control('filter-options').children.map(node => node.dataset.value) }
 
 describe('dashboard page', () => {
+  test('draws monotone curves through peaks, preserves gaps and closes measured bands at zero', () => {
+    const chartPath = runInNewContext(`${read('ui/dashboard/charts.js')}\nchartPath`, {
+      byId: () => new EventTarget(), window: new EventTarget(),
+    }) as (values: (number | null)[], max: number, width: number, height: number, inset: number, mode?: 'line' | 'curve' | 'area') => string
+    expect(chartPath([0, 10, 0, 5], 10, 120, 100, 0, 'curve')).toBe('M0.00 100.00C13.33 50.00 26.67 0.00 40.00 0.00C53.33 0.00 66.67 100.00 80.00 100.00C93.33 100.00 106.67 75.00 120.00 50.00')
+    const values = [0, 10, null, 5, null, 2, 4]
+    expect(chartPath(values, 10, 120, 100, 0, 'curve')).toBe('M0.00 100.00C6.67 66.67 13.33 33.33 20.00 0.00M60.00 50.00h0.1M100.00 80.00C106.67 73.33 113.33 66.67 120.00 60.00')
+    expect(chartPath(values, 10, 120, 100, 0, 'area')).toBe('M0.00 100.00C6.67 66.67 13.33 33.33 20.00 0.00L20.00 100.00L0.00 100.00ZM100.00 80.00C106.67 73.33 113.33 66.67 120.00 60.00L120.00 100.00L100.00 100.00Z')
+    expect(chartPath(values, 10, 120, 100, 0)).toBe('M0.00 100.00L20.00 0.00M60.00 50.00h0.1M100.00 80.00L120.00 60.00')
+    expect(chartPath([5], 10, 120, 100, 0)).toBe('M60.00 50.00h0.1')
+    expect(chartPath([null, null], 0, 120, 100, 0)).toBe('')
+  })
+
+  test('fast first reads and refreshes show real results without a loading frame', async () => {
+    for (const view of ['overview', 'requests', 'sessions', 'context']) {
+      for (const delay of [50, 100, 199]) {
+        const ui = dashboardHarness(`?view=${view}`)
+        const path = view === 'sessions' ? 'usage/sessions' : 'usage'
+        const data = view === 'sessions' ? sessionData() : usageData()
+        await ui.advance(delay)
+        expect(ui.control('results').hidden).toBe(true)
+        expect(ui.control(view).classList.contains('loading')).toBe(false)
+        expect(ui.control('refresh').classList.contains('reading')).toBe(false)
+        await ui.reply(ui.pending(path), data)
+        expect(ui.control('results').hidden).toBe(false)
+        expect(ui.control(view).querySelector('.skeleton')).toBeNull()
+        if (view === 'requests') {
+          expect(ui.control('hours-table').hidden).toBe(true)
+          await ui.reply(ui.pending('usage/heatmap'), yearData())
+          await ui.reply(ui.pending('usage/hours'), hourlyData())
+          expect(ui.control('hours-table').hidden).toBe(false)
+        }
+        const node = part(ui.control(view), view === 'overview' ? '.device-card' : view === 'context' ? '.context-card' : '.metric-value')
+        ui.click('refresh')
+        await ui.advance(delay)
+        expect(ui.control('refresh').classList.contains('reading')).toBe(false)
+        expect(ui.control(view).contains(node)).toBe(true)
+        await ui.reply(ui.pending(path), data)
+        if (view === 'requests') {
+          await ui.reply(ui.pending('usage/heatmap'), yearData())
+          await ui.reply(ui.pending('usage/hours'), hourlyData())
+        }
+        expect(ui.control(view).contains(node)).toBe(true)
+        expect(ui.timers.size).toBe(0)
+      }
+    }
+  })
+
+  test('keeps first loading visible for 150 ms only when it appeared', async () => {
+    for (const view of ['overview', 'requests', 'sessions', 'context']) {
+      for (const delay of [250, 1000]) {
+        const ui = dashboardHarness(`?view=${view}`)
+        const path = view === 'sessions' ? 'usage/sessions' : 'usage'
+        await ui.advance(delay)
+        expect(ui.control(view).classList.contains('loading')).toBe(true)
+        await ui.reply(ui.pending(path), view === 'sessions' ? sessionData() : usageData())
+        if (delay === 250) {
+          expect(ui.control(view).classList.contains('loading')).toBe(true)
+          await ui.advance(99)
+          expect(ui.control(view).classList.contains('loading')).toBe(true)
+          await ui.advance(1)
+        }
+        expect(ui.control(view).classList.contains('loading')).toBe(false)
+        expect(ui.control('read-at').dateTime).toBe(new Date(Date.parse(observedAt) + delay).toISOString())
+        if (view === 'requests') {
+          await ui.reply(ui.pending('usage/heatmap'), yearData())
+          await ui.reply(ui.pending('usage/hours'), hourlyData())
+        }
+        expect(ui.timers.size).toBe(0)
+      }
+    }
+  })
+
+  test('delays the first hourly list independently and cancels the minimum hold on tab changes', async () => {
+    const ui = dashboardHarness('?view=requests')
+    await ui.advance(50)
+    await ui.reply(ui.pending('usage'), usageData())
+    const metric = ui.control('request-strip').children[0]
+    await ui.reply(ui.pending('usage/heatmap'), yearData())
+    await ui.advance(199)
+    expect(ui.control('hours-table').hidden).toBe(true)
+    await ui.advance(1)
+    expect(ui.control('hours-table').querySelectorAll('.led-sk')).toHaveLength(5)
+    await ui.advance(50)
+    await ui.reply(ui.pending('usage/hours'), hourlyData())
+    expect(ui.control('hours-table').querySelectorAll('.led-sk')).toHaveLength(5)
+    await ui.advance(99)
+    expect(ui.control('hours-table').querySelectorAll('.led-sk')).toHaveLength(5)
+    await ui.advance(1)
+    expect(tableRows(ui, 'hours-table')).toHaveLength(1)
+    expect(ui.control('request-strip').children[0]).toBe(metric)
+    ui.click('view-context')
+    await ui.advance(250)
+    expect(ui.control('context-cards').textContent).toBe('Reading context statistics…')
+    await ui.reply(ui.pending('usage'), usageData())
+    ui.click('view-sessions')
+    await ui.advance(50)
+    await ui.reply(ui.pending('usage/sessions'), sessionData())
+    await ui.advance(200)
+    expect(ui.control('sessions').hidden).toBe(false)
+    expect(ui.control('context').hidden).toBe(true)
+    expect(ui.control('context-cards').querySelector('.context-card')).toBeNull()
+    expect(ui.timers.size).toBe(0)
+  })
+
+  test('keeps context results through a slow filter change and failure', async () => {
+    const ui = dashboardHarness('?view=context')
+    await ui.reply(0, usageData())
+    const card = part(ui.control('context-cards'), '.context-card')
+    const timestamp = ui.control('read-at').dateTime
+    ui.click('period-30d')
+    await ui.advance(1000)
+    expect(ui.control('context-cards').contains(card)).toBe(true)
+    expect(ui.control('read-at').dateTime).toBe(timestamp)
+    expect(ui.control('context').classList.contains('loading')).toBe(false)
+    await ui.reply(ui.pending('usage'), {}, 500)
+    expect(ui.control('context-cards').contains(card)).toBe(true)
+    expect(ui.control('notice').textContent).toContain('last successful result')
+    ui.click('retry')
+    await ui.reply(ui.pending('usage'), usageData())
+    expect(ui.control('context-cards').querySelector('.context-card')).not.toBeNull()
+    expect(ui.control('notice').textContent).toBe('')
+  })
+
+  test('uses the native loading structure of each dashboard view', async () => {
+    const ui = dashboardHarness()
+    const pending = async (view: string) => {
+      expect(ui.control('results').hidden).toBe(true)
+      await ui.advance(199)
+      expect(ui.control('results').hidden).toBe(true)
+      await ui.advance(1)
+      expect(ui.control('results').hidden).toBe(false)
+      expect(ui.control('results').getAttribute('aria-busy')).toBe('true')
+      expect(ui.control(view).hidden).toBe(false)
+      expect(ui.control('notice').textContent).toBe('')
+      expect(ui.control('scope-time').hidden).toBe(true)
+      expect(ui.control(view).classList.contains('loading')).toBe(true)
+    }
+    await pending('overview')
+    expect(ui.control('device-cards').querySelectorAll('.skeleton-card')).toHaveLength(2)
+    expect(ui.control('device-cards').querySelectorAll('.skeleton')).toHaveLength(6)
+    ui.click('view-requests')
+    await pending('requests')
+    expect(ui.control('request-strip').hidden).toBe(true)
+    expect(ui.control('request-trend').closest('section')!.hidden).toBe(true)
+    expect(ui.control('year-heatmap').closest('section')!.hidden).toBe(true)
+    expect(ui.control('hours-table').querySelectorAll('.led-sk')).toHaveLength(5)
+    await ui.reply(ui.pending('usage'), usageData())
+    expect(ui.control('request-strip').hidden).toBe(true)
+    await ui.advance(150)
+    expect(ui.control('request-strip').hidden).toBe(false)
+    expect(ui.control('request-trend').closest('section')!.hidden).toBe(false)
+    expect(ui.control('year-heatmap').closest('section')!.hidden).toBe(true)
+    expect(ui.control('hours-table').querySelectorAll('.led-sk')).toHaveLength(5)
+    expect(ui.control('year-heatmap').getAttribute('aria-busy')).toBe('true')
+    expect(ui.control('hours-table').getAttribute('aria-busy')).toBe('true')
+    ui.click('view-sessions')
+    await pending('sessions')
+    expect(ui.control('session-strip').querySelectorAll('.loading-kpi')).toHaveLength(6)
+    expect(ui.control('detail-rows').querySelectorAll('.sess-sk')).toHaveLength(4)
+    expect(ui.control('session-trend').closest('section')!.hidden).toBe(true)
+    expect(ui.control('sessions').querySelector('.session-grid')!.hidden).toBe(true)
+    await ui.reply(ui.pending('usage/sessions'), {}, 500)
+    expect(ui.control('retry').hidden).toBe(false)
+    expect(ui.control('results').getAttribute('aria-busy')).toBe('false')
+    ui.click('view-context')
+    await pending('context')
+    expect(ui.control('context-cards').textContent).toBe('Reading context statistics…')
+    expect(ui.control('context-cards').querySelector('.context-card')).toBeNull()
+    await ui.reply(ui.pending('usage'), {}, 500)
+    expect(ui.control('context-cards').textContent).toBe('')
+    expect(ui.control('retry').hidden).toBe(false)
+  })
+
+  test('keeps requests dimmed and sessions unchanged while different filters are read', async () => {
+    const ui = dashboardHarness('?view=requests')
+    await loadRequests(ui)
+    const metric = ui.control('request-strip').children[0]
+    const hour = tableRows(ui, 'hours-table')[0]
+    const cell = ui.control('year-cell-1')
+    const timestamp = ui.control('read-at').dateTime
+    ui.change('model', 'model:gpt-5')
+    expect(ui.control('requests').classList.contains('led-pending')).toBe(false)
+    await ui.advance(199)
+    expect(ui.control('requests').classList.contains('led-pending')).toBe(false)
+    await ui.advance(1)
+    expect(ui.control('requests').classList.contains('led-pending')).toBe(true)
+    expect(ui.control('request-strip').children[0]).toBe(metric)
+    expect(tableRows(ui, 'hours-table')[0]).toBe(hour)
+    expect(ui.control('year-cell-1')).toBe(cell)
+    expect(ui.control('read-at').dateTime).toBe(timestamp)
+    await ui.reply(ui.pending('usage'), usageData({ model: 'gpt-5' }))
+    expect(ui.control('requests').classList.contains('led-pending')).toBe(false)
+    expect(ui.control('hours-table').classList.contains('led-pending')).toBe(true)
+    expect(tableRows(ui, 'hours-table')[0]).toBe(hour)
+    expect(ui.control('hours-pages').hidden).toBe(false)
+    expect(ui.control('hours-next').disabled).toBe(true)
+    expect(ui.control('year-cell-1')).toBe(cell)
+    await ui.reply(ui.pending('usage/hours'), hourlyData(null, 3))
+    await ui.reply(ui.pending('usage/heatmap'), yearData())
+    expect(ui.control('hours-table').classList.contains('led-pending')).toBe(false)
+    expect(tableRows(ui, 'hours-table')[0]).not.toBe(hour)
+    ui.click('view-sessions')
+    await ui.reply(ui.pending('usage/sessions'), sessionData())
+    const session = ui.control('session-strip').children[0]
+    const row = ui.control('detail-rows').children[0]
+    ui.click('period-30d')
+    expect(ui.control('session-strip').children[0]).toBe(session)
+    expect(ui.control('detail-rows').children[0]).toBe(row)
+    expect(ui.control('sessions').classList.contains('led-pending')).toBe(false)
+    await ui.reply(ui.pending('usage/sessions'), {}, 500)
+    expect(ui.control('session-strip').children[0]).toBe(session)
+    expect(ui.control('notice').textContent).toContain('last successful result')
+    ui.click('retry')
+    await ui.reply(ui.pending('usage/sessions'), sessionData())
+    expect(ui.control('results').getAttribute('aria-busy')).toBe('false')
+  })
+
+  test('keeps unchanged query nodes and delays refresh feedback until 200 ms', async () => {
+    const ui = dashboardHarness('?view=requests')
+    const refresh = ui.control('refresh')
+    expect(refresh.classList.contains('reading')).toBe(false)
+    expect([...ui.timers.values()].some(timer => timer.delay === 200)).toBe(true)
+    await loadRequests(ui)
+    expect(refresh.classList.contains('reading')).toBe(false)
+    expect(ui.timers.size).toBe(0)
+    const metric = ui.control('request-strip').children[0]
+    const trend = ui.control('request-trend-plot')
+    const yearCell = ui.control('year-cell-1')
+    const hourlyRow = tableRows(ui, 'hours-table')[0]
+    yearCell.focus()
+    const selected = ui.control('year-point').textContent
+    const unchanged = () => {
+      expect(ui.control('request-strip').children[0]).toBe(metric)
+      expect(ui.control('request-trend-plot')).toBe(trend)
+      expect(ui.control('year-cell-1')).toBe(yearCell)
+      expect(tableRows(ui, 'hours-table')[0]).toBe(hourlyRow)
+      expect(ui.document.activeElement).toBe(yearCell)
+      expect(ui.control('year-point').textContent).toBe(selected)
+    }
+    ui.setClock('2026-11-27T10:02:00.000Z')
+    ui.click('refresh')
+    expect(refresh.classList.contains('reading')).toBe(false)
+    unchanged()
+    await ui.reply(ui.pending('usage'), usageData())
+    unchanged()
+    await ui.reply(ui.pending('usage/heatmap'), yearData())
+    expect(refresh.classList.contains('reading')).toBe(false)
+    await ui.reply(ui.pending('usage/hours'), hourlyData())
+    unchanged()
+    expect(ui.control('read-at').dateTime).toBe('2026-11-27T10:02:00.000Z')
+    expect(refresh.classList.contains('reading')).toBe(false)
+
+    ui.setClock('2026-11-27T10:03:00.000Z')
+    ui.focus()
+    expect(refresh.classList.contains('reading')).toBe(false)
+    await ui.advance(200)
+    expect(refresh.classList.contains('reading')).toBe(true)
+    const stale = ui.pending('usage')
+    ui.visibility(false)
+    expect(refresh.classList.contains('reading')).toBe(false)
+    ui.visibility(true)
+    await ui.reply(stale, usageData())
+    expect(ui.control('results').getAttribute('aria-busy')).toBe('true')
+    expect([...ui.timers.values()].some(timer => timer.delay === 200)).toBe(true)
+    await loadRequests(ui)
+    expect(refresh.classList.contains('reading')).toBe(false)
+    unchanged()
+  })
+
   test('loads the real four-tab entry and presents device capacity, usage and sync state', async () => {
     const ui = dashboardHarness('?view=invalid&period=invalid&agent=codex&model=gpt-5')
     const views = ['overview', 'requests', 'sessions', 'context']
@@ -392,9 +686,18 @@ describe('dashboard page', () => {
     expect(cards.map(card => part(card, '.device-status').dataset.status)).toEqual(['current', 'offline', 'new'])
     expect(part(cards[0], '.device-capacity').children.map(fact => fact.children[1].textContent)).toEqual(['0', '0', '7', '2'])
     expect(part(cards[1], '.device-capacity').children.map(fact => fact.children[1].textContent)).toEqual(['—', '—', '—', '—'])
+    expect(part(cards[1], '.device-capacity').querySelector('.skeleton')).toBeNull()
     expect(part(cards[1], '.coverage-partial').textContent).toContain('Coverage')
-    expect(part(cards[0], '.device-usage').querySelector('.sparkline')).not.toBeNull()
-    expect(part(cards[2], '.device-usage').textContent).toContain('Preparing')
+    expect(part(part(cards[0], '.device-usage-info'), '.device-meta').textContent).toContain('Sampled at')
+    expect(part(part(cards[0], '.device-usage-chart'), '.sparkline-path').getAttribute('d')).toMatch(/^M[\d. ]+L[\d. ]+$/u)
+    expect(part(cards[2], '.device-usage-values').textContent).toContain('Preparing')
+    ui.click('period-30d')
+    const pendingCards = ui.control('device-cards').children
+    expect(pendingCards).toEqual(cards)
+    await ui.advance(250)
+    expect(ui.control('device-cards').children).toEqual(cards)
+    await ui.reply(ui.pending('usage'), usageData())
+    expect(ui.control('device-cards').children).toHaveLength(3)
   })
 
   test('shows upgrade requirements supplied by usage data while preserving published usage', async () => {
@@ -408,7 +711,7 @@ describe('dashboard page', () => {
     expect(cards().map(card => part(card, '.device-status').dataset.status)).toEqual(['current', 'source_update_required', 'center_update_required'])
     expect(ui.control('device-summary').textContent).toBe('1 of 3 connected')
     expect(part(cards()[1], '.device-usage').querySelector('.sparkline')).not.toBeNull()
-    expect(part(cards()[2], '.device-usage').textContent).toBe('No published records yet')
+    expect(part(cards()[2], '.device-usage-values').textContent).toBe('No published records yet')
     expect(ui.requests.map(request => new URL(request.path, ui.location.href).pathname)).toEqual(['/api/usage'])
 
     ui.click('refresh')
@@ -441,6 +744,8 @@ describe('dashboard page', () => {
     expect(ui.document.activeElement).toBe(ui.control('view-requests'))
     expect(ui.params(2)).toEqual({ sourceId: remoteId, period: '90d' })
     expect(new URL(ui.control('settings').href, ui.location.href).searchParams.get('back')).toBe(ui.location.search)
+    expect(new URL(ui.control('settings').href, ui.location.href).hash).toBe('#view=settings')
+    expect(new URL(ui.control('register').href, ui.location.href).hash).toBe('#view=sources&add=')
   })
 
   test('restores independent tab filters, chart choices and browser back navigation', async () => {
@@ -572,9 +877,16 @@ describe('dashboard page', () => {
     expect(ui.document.activeElement).toBe(line)
     expect(line.getAttribute('aria-valuetext')).toBe(inspected)
     expect(line.querySelectorAll('.trend-line').length).toBeGreaterThan(1)
+    expect(line.querySelectorAll('.trend-band')).toHaveLength(3)
+    expect(line.querySelectorAll('.total-line')).toHaveLength(0)
+    expect(line.querySelectorAll('.trend-line').every(path => path.getAttribute('d')?.includes('C'))).toBe(true)
+    ui.click('metric-speed')
+    expect(ui.control('request-trend-plot').querySelectorAll('.trend-band')).toHaveLength(0)
+    expect(ui.control('request-trend-plot').querySelectorAll('.total-line')).toHaveLength(1)
+    ui.click('metric-tokens')
     expect(ui.requests).toHaveLength(before)
-    ui.press(line, 'End')
-    expect(line.getAttribute('aria-valuenow')).toBe('2')
+    ui.press('request-trend-plot', 'End')
+    expect(ui.control('request-trend-plot').getAttribute('aria-valuenow')).toBe('2')
     ui.click('chart-bars')
     expect(ui.control('request-trend-plot').getAttribute('aria-valuenow')).toBe('2')
     ui.click('request-trend-drill')
@@ -616,11 +928,11 @@ describe('dashboard page', () => {
     expect(ui.params(ui.pending('usage/heatmap'))).toEqual({ sourceId: 'local', agent: 'codex', model: 'gpt-5' })
   })
 
-  test('renders lifetime session metrics, cached zero activity, all model ranks and anonymous paginated rows', async () => {
+  test('renders lifetime session metrics, cached zero activity, all model ranks and native session titles', async () => {
     const ui = dashboardHarness('?view=sessions&model=gpt-5')
     expect(ui.endpoint(0)).toBe('usage/sessions')
     expect(ui.params(0)).toEqual({ period: '7d', summary: '1' })
-    const data = sessionData([{ ...sessionRows[0], title: 'synthetic private title' }, sessionRows[1]])
+    const data = sessionData([{ ...sessionRows[0], title: 'Synthetic session title' }, sessionRows[1]])
     await ui.reply(0, data)
     expect(ui.requests).toHaveLength(1)
     expect(ui.control('session-strip').children).toHaveLength(6)
@@ -629,8 +941,9 @@ describe('dashboard page', () => {
     expect(tileValue(ui, 'session-strip', 5)).toBe('0')
     expect(ui.control('session-strip').children[4].textContent).toContain('2 of 3')
     expect(ui.control('session-model-rows').children).toHaveLength(3)
-    expect(ui.control('detail-rows').textContent).toContain('Anonymous session')
-    expect(ui.control('detail-rows').textContent).not.toContain('synthetic private title')
+    expect(ui.control('detail-rows').textContent).toContain('Untitled session')
+    expect(ui.control('detail-rows').textContent).toContain('Synthetic session title')
+    expect(ui.control('session-top-rows').textContent).toContain('Synthetic session title')
     const [zero, unknown] = ui.control('detail-rows').children
     expect(part(zero, '.session-tokens').children[0].textContent).toBe('20')
     expect(part(zero, '.stat-fee').textContent).toBe('$0.000')
@@ -656,6 +969,29 @@ describe('dashboard page', () => {
     expect(ui.params(ui.pending('usage/sessions'))).toEqual({ period: '7d' })
     await ui.reply(ui.pending('usage/sessions'), { range, rows: sessionRows, nextPage: 'session-cursor' })
     expect(ui.control('rows-page').textContent).toBe('Page 1')
+  })
+
+  test('uses native agent names and icons for remote sessions and rankings', async () => {
+    const ui = dashboardHarness('?view=sessions')
+    const agents = ['workbuddy', 'orca', 'cursor', 'other']
+    const rows = agents.map(agent => ({ ...sessionRows[0], agent }))
+    const data = sessionData(rows)
+    data.facets.agents = agents
+    data.summary.agents = rows.map(({ agent, totals }) => ({ agent, totals, count: 1 }))
+    await ui.reply(0, data)
+    const ranks = ui.control('session-agent-rows').children
+    const recent = ui.control('detail-rows').children
+    for (const [index, name, file] of [[0, 'WorkBuddy', 'workbuddy-color.svg'], [1, 'Orca', 'orca.png'], [2, 'Cursor CLI', 'cursor.svg']] as const) {
+      for (const row of [ranks[index], recent[index]]) {
+        expect(row.textContent).toContain(name)
+        expect(part(row, '.stat-icon').getAttribute('aria-hidden')).toBe('true')
+        expect(part(row, 'img').getAttribute('src')).toBe(`icons/${file}`)
+      }
+    }
+    expect(part(recent[3], 'use').getAttribute('href')).toBe('#icon-generic')
+    const mono = part(recent[2], 'img') as Control & { onload: () => void }
+    mono.onload()
+    expect(part(recent[2], '.brand-mask').style.getPropertyValue('--brand-image')).toBe('url("icons/cursor.svg")')
   })
 
   test('navigates session model ranking into the request tab with device, agent and period intact', async () => {
@@ -703,7 +1039,9 @@ describe('dashboard page', () => {
     expect(facts(codex)).toEqual(['48', '10.5%', '270', '0.2×', '2', '0'])
     expect(codex.textContent).toContain('3 of 3')
     expect(claude.textContent).toContain('No compaction samples')
-    expect(part(codex, '.context-spark').querySelectorAll('.trend-line')).toHaveLength(2)
+    const contextLines = part(codex, '.context-spark').querySelectorAll('.trend-line')
+    expect(contextLines).toHaveLength(2)
+    for (const line of contextLines) expect(line.getAttribute('d')).toMatch(/^M[\d. ]+L[\d. ]+$/u)
     ui.change('agent', 'agent:claude')
     expect(ui.params(ui.pending('usage'))).toEqual({ agent: 'claude', period: '7d' })
     await ui.reply(ui.pending('usage'), usageData({ agent: 'claude' }))
@@ -759,7 +1097,10 @@ describe('dashboard page', () => {
     const selection = ui.control('year-point').textContent
     const firstHour = tableRows(ui, 'hours-table')[0].textContent
     ui.click('refresh')
+    expect(ui.control('notice').textContent).toBe('')
     await ui.reply(ui.pending('usage'), usageData())
+    expect(ui.control('year-notice').textContent).toBe('')
+    expect(ui.control('hours-notice').textContent).toBe('')
     expect(ui.control('year-point').textContent).toBe(selection)
     expect(tableRows(ui, 'hours-table')[0].textContent).toBe(firstHour)
     await ui.reply(ui.pending('usage/heatmap'), {}, 500)
@@ -835,8 +1176,14 @@ describe('dashboard page', () => {
     expect(ui.requests[stale].init.signal?.aborted).toBe(true)
     const latest = ui.pending('usage')
     await ui.reply(stale, usageData())
-    expect(ui.control('results').hidden).toBe(true)
+    expect(ui.control('results').hidden).toBe(false)
+    expect(ui.control('notice').textContent).toBe('')
+    expect(ui.control('requests').classList.contains('led-pending')).toBe(false)
+    await ui.advance(200)
+    expect(ui.control('requests').classList.contains('led-pending')).toBe(true)
+    expect(ui.control('read-at').dateTime).toBe(timestamp)
     await ui.reply(latest, usageData({ model: 'gpt-5' }))
+    expect(ui.control('requests').classList.contains('led-pending')).toBe(false)
     const annual = ui.pending('usage/heatmap')
     const hourly = ui.pending('usage/hours')
     ui.click('view-sessions')
@@ -866,10 +1213,10 @@ describe('dashboard page', () => {
     expect(ui.control('retry').hidden).toBe(false)
     ui.click('retry')
     await ui.reply(ui.pending('usage/sessions'), {}, 503)
-    expect(ui.timers.size).toBe(1)
+    expect([...ui.timers.values()].filter(timer => timer.delay === 1500)).toHaveLength(1)
     ui.click('period-24h')
     await Bun.sleep(0)
-    expect(ui.timers.size).toBe(0)
+    expect([...ui.timers.values()].some(timer => timer.delay === 1500)).toBe(false)
     expect(ui.params(ui.pending('usage/sessions'))).toEqual({ period: '24h', summary: '1' })
     await ui.reply(ui.pending('usage/sessions'), {}, 403)
     expect(ui.control('reload').hidden).toBe(false)
@@ -933,8 +1280,10 @@ describe('dashboard page', () => {
 
   test('formats native count and price boundaries while host unit and currency changes keep the cursor page', async () => {
     const ui = dashboardHarness('?view=sessions&sourceId=local', { embedded: true, lang: 'zh-CN' })
+    expect(ui.document.documentElement.hidden).toBe(true)
     ui.bridge({ id: ui.messages[0].id, result: { dark: true, lang: 'zh-TW', visible: true } })
     await Bun.sleep(0)
+    expect(ui.document.documentElement.hidden).toBe(false)
     expect(ui.document.documentElement.dataset.theme).toBe('dark')
     expect(ui.displayReads[0].init.headers).toEqual({ 'X-Magpie-Usage-Query': queryToken })
     await ui.replyDisplay(0, true)
@@ -1000,7 +1349,7 @@ describe('diagnostic page', () => {
     } })
     const timers = new Set<() => void>()
     runInNewContext(`${localization}\n;${options}\n;${sourceStatus}\n;${diagnostics}`, {
-      navigator,
+      navigator, performance, setTimeout, clearTimeout,
       document: Object.assign(new EventTarget(), document), window, AbortController, AbortSignal,
       fetch: (path: string, init: RequestInit) => path === '../api/sources'
         ? Promise.resolve(Response.json({ revision: '11111111-1111-4111-8111-111111111111', sources: [] })) : fetch(path, init),

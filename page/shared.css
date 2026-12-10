@@ -93,6 +93,12 @@ a:hover { text-decoration: underline; }
   background: transparent;
   color: var(--muted);
 }
+.refresh-icon.reading svg { transform-origin: center; animation: usage-refresh-spin .8s linear infinite; }
+@keyframes usage-refresh-spin { to { transform: rotate(360deg); } }
+@keyframes usage-reading-fade { to { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) {
+  .refresh-icon.reading svg { animation: usage-reading-fade .8s linear infinite alternate; }
+}
 @media (prefers-reduced-motion: no-preference) {
   .refresh-icon { transition: background-color .12s, color .12s, transform .16s ease; }
   .refresh-icon:active:enabled { transform: scale(.9); }

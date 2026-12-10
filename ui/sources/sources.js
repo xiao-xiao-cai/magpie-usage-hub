@@ -31,6 +31,7 @@
   let readFailed = false
   let poll
   let progressRequest
+  let refreshFeedback
 
   function message(id, text, tone) {
     const node = byId(id)
@@ -111,7 +112,7 @@
     byId('source-form-heading').hidden = !editing
     form.setAttribute('aria-busy', String(busy))
     byId('source-fields').disabled = busy || !snapshot || !editable || discardPending
-    byId('save-source').disabled = blocked || !editable || editing && !Object.keys(changed).length
+    byId('save-source').disabled = blocked || !editable || adding && !snapshot?.accepting || editing && !Object.keys(changed).length
     byId('save-source').textContent = adding ? t('Register source') : t('Save settings')
     byId('source-enabled-row').hidden = adding
     byId('source-guide').hidden = !editable
@@ -177,6 +178,7 @@
   function present(next) {
     const focusedSource = [...sourceButtons].find(([, button]) => button === document.activeElement)?.[0]
     snapshot = next
+    byId('sources-card').hidden = false
     sourceButtons.clear()
     byId('sources-rows').replaceChildren(...next.sources.map(rowFor))
     byId('sources-rows').hidden = !next.sources.length
@@ -198,13 +200,16 @@
 
   function receiverNotice(next) {
     const failure = failureMessage(next.ledgerIssue)
+    byId('source-settings-link').hidden = next.accepting && !failure
+    byId('sources-empty-hint').hidden = !next.accepting
     message('sources-notice', failure ?? (next.receiverStatus === 'unavailable'
       ? () => t('The reporting listener is unavailable. Retrying the saved port.') : next.accepting ? '' : () => t('Enable source reporting in Hub settings.')),
       failure || next.receiverStatus === 'unavailable' ? 'error' : undefined)
   }
 
-  async function loadSources() {
+  async function loadSources(finishLoading) {
     const next = await request(config)
+    await finishLoading?.()
     const hash = config.sourceHash()
     const differentRoute = sourceRoute !== hash
     const first = !snapshot || differentRoute
@@ -213,7 +218,8 @@
     else sourceRoute = hash
     stale = false
     managementExpired = false
-    present(next)
+    const changed = !snapshot || JSON.stringify(next) !== JSON.stringify(snapshot)
+    if (changed) present(next)
     receiverNotice(next)
     const route = new URLSearchParams(sourceRoute.slice(1))
     const pendingId = creationId || usageHubOptions.revision(route.get('add'))
@@ -221,8 +227,9 @@
     if (recovered) { openSaved(recovered, () => t('Device registration confirmed.')); return }
     if (preserve) return
     if (first) {
-      adding = route.has('add')
-      creationId = pendingId
+      adding = route.has('add') && next.accepting
+      if (route.has('add') && !adding) setSourceFragment('')
+      creationId = adding ? pendingId : ''
       returnId = route.get('source') || ''
       const source = next.sources.find(item => item.id === returnId)
       showEditor(source)
@@ -231,7 +238,7 @@
         message('sources-notice', () => t('This source is unavailable. Check the source list.'), 'error')
       } else if (adding || source) focusSourceTitle()
       if (creationId) message('source-notice', () => t('The previous registration was not found. Re-enter the settings and submit them manually.'), 'pending')
-    } else showEditor(selected())
+    } else if (changed) showEditor(selected())
   }
 
   function expireManagement() {
@@ -285,13 +292,24 @@
     confirmation = undefined
     busy = true
     controls()
-    if (!snapshot) message('sources-notice', () => t('Loading sources…'), 'pending')
+    const first = !snapshot
+    const controller = new AbortController()
+    refreshFeedback = controller
+    const finishLoading = usageHubOptions.deferLoading(controller.signal, () => {
+      byId('refresh-sources').classList.add('reading')
+      byId('refresh-editor').classList.add('reading')
+      if (first) {
+        byId('sources-card').hidden = false
+        message('sources-notice', () => t('Loading sources…'), 'pending')
+      }
+    })
     try {
       if (readFailed) void config.reconnect()
       await config.waitForService()
-      await loadSources()
+      await loadSources(() => finishLoading(first))
       readFailed = false
     } catch (error) {
+      byId('sources-card').hidden = false
       stale = true
       const status = error?.cause?.status
       readFailed = ![403, 404].includes(status)
@@ -299,6 +317,10 @@
       else if (status === 404) message('sources-notice', () => t('Source management is unavailable. Check collection in Hub settings.'), 'error')
       else message('sources-notice', snapshot ? () => t('Refresh failed. Showing the last known sources. You can try again.') : () => t('Could not read sources. Refresh and try again.'), 'error')
     } finally {
+      void finishLoading()
+      refreshFeedback = undefined
+      byId('refresh-sources').classList.remove('reading')
+      byId('refresh-editor').classList.remove('reading')
       busy = false
       controls()
     }
@@ -516,6 +538,11 @@
   window.addEventListener('usage-host-visibility', updatePolling)
   config.register('sources', {
     enter() { updatePolling(); void refresh() },
-    leave: stopPolling,
+    leave() {
+      stopPolling()
+      refreshFeedback?.abort()
+      byId('refresh-sources').classList.remove('reading')
+      byId('refresh-editor').classList.remove('reading')
+    },
   })
 })()

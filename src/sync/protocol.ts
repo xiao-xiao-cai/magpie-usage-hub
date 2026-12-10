@@ -14,7 +14,10 @@ export const ingestPaths = {
   recovery: '/v1/usage-hub/recovery',
 } as const
 
-export const reportingProtocol = { min: 2, max: 2 } as const
+export const reportingProtocol = { min: 2, max: 3 } as const
+export const sessionTitleProtocol = 3
+export const sessionTitleLimit = 500
+export type SessionTitleChange = { sessionKey: string; title: string | null }
 export const reportingProtocolHeaders = {
   min: 'X-Magpie-Usage-Protocol-Min',
   max: 'X-Magpie-Usage-Protocol-Max',
@@ -84,6 +87,7 @@ export type PageSubmission = {
   removals: SummaryKey[]
   runtime?: RuntimeSnapshot
   activity?: SessionActivitySnapshot | null
+  sessionTitles?: SessionTitleChange[] | null
 }
 export type PageReceipt = { checkpoint: Checkpoint; upserted: number; removed: number }
 export type RecoveryReport = { sourceId: string; revision: string; reason: RecoveryReason }
@@ -169,7 +173,7 @@ function onlyFields(value: Record<string, unknown>, fields: readonly string[]) {
 }
 
 export function readPageSubmission(value: unknown): PageSubmission {
-  if (!isRecord(value) || !onlyFields(value, ['sourceId', 'revision', 'nextCursor', 'hasMore', 'upserts', 'removals', 'runtime', 'activity'])) {
+  if (!isRecord(value) || !onlyFields(value, ['sourceId', 'revision', 'nextCursor', 'hasMore', 'upserts', 'removals', 'runtime', 'activity', 'sessionTitles'])) {
     throw new ProtocolFailure('invalid_page')
   }
   const sourceId = readSourceId(value.sourceId)
@@ -186,8 +190,26 @@ export function readPageSubmission(value: unknown): PageSubmission {
   const runtime = value.runtime === undefined ? undefined : readRuntimeSnapshot(value.runtime)
   if (value.hasMore && value.activity !== undefined) throw new ProtocolFailure('invalid_page')
   const activity = value.activity === undefined || value.activity === null ? value.activity : readSessionActivity(value.activity)
+  let sessionTitles: SessionTitleChange[] | null | undefined
+  if (value.sessionTitles !== undefined) {
+    if (value.hasMore) throw new ProtocolFailure('invalid_page')
+    if (value.sessionTitles === null) sessionTitles = null
+    else {
+      if (!Array.isArray(value.sessionTitles) || value.sessionTitles.length > sessionTitleLimit) throw new ProtocolFailure('invalid_page_row')
+      const seen = new Set<string>()
+      sessionTitles = value.sessionTitles.map(entry => {
+        if (!isRecord(entry) || Object.keys(entry).length !== 2 || !onlyFields(entry, ['sessionKey', 'title'])
+          || typeof entry.sessionKey !== 'string' || readDigest(entry.sessionKey) !== entry.sessionKey || seen.has(entry.sessionKey)
+          || (entry.title !== null && (typeof entry.title !== 'string' || !entry.title.trim() || entry.title !== entry.title.trim()
+            || [...entry.title].length > 161 || /\p{Cc}/u.test(entry.title)))) throw new ProtocolFailure('invalid_page_row')
+        seen.add(entry.sessionKey)
+        return { sessionKey: entry.sessionKey, title: entry.title }
+      })
+    }
+  }
   return { sourceId, revision, nextCursor, hasMore: value.hasMore, upserts, removals,
-    ...(runtime ? { runtime } : {}), ...(activity === undefined ? {} : { activity }) }
+    ...(runtime ? { runtime } : {}), ...(activity === undefined ? {} : { activity }),
+    ...(sessionTitles === undefined ? {} : { sessionTitles }) }
 }
 
 export function readRecoveryReport(value: unknown): RecoveryReport {

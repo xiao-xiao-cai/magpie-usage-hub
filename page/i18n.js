@@ -93,6 +93,7 @@
     void window.magpie.ready?.then(theme => {
       if (!receivedUpdate) fromHost(theme?.lang)
       else root.lang = tags[language]
+      if (window.parent !== window) root.hidden = false
     }).catch(() => {})
   }
   document.addEventListener('DOMContentLoaded', () => {

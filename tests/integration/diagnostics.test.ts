@@ -8,12 +8,13 @@ import { isPrivateAddress } from '../../src/gateway/address.ts'
 import { readPageToken } from '../../src/state/management.ts'
 
 const revision = 'b02166b2-07f4-4208-aa01-8dfb9acf244e'
+const frameHeaders = { 'Sec-Fetch-Dest': 'iframe' }
 
 test('center setup checks the current draft on the host with an admin page token', async () => {
   const diagnostics = createDiagnostics(revision, 'source')
   const server = serveDiagnostics(diagnostics, 0)
   try {
-    const setup = await (await fetch(new URL('?view=center-setup', server.url))).text()
+    const setup = await (await fetch(new URL('?view=center-setup', server.url), { headers: frameHeaders })).text()
     expect(setup).toContain('data-center-setup-service')
     expect(setup).toContain('src="host.js"')
     expect(setup).toContain('data-t="Test port"')
@@ -83,7 +84,7 @@ test('loopback status reports the unconfigured state and rejects foreign origins
     expect(write.status).toBe(405)
     expect(write.headers.get('allow')).toBe('GET')
     expect((await fetch(url, { headers: { Origin: 'https://fixture-unrelated.example' } })).status).toBe(403)
-    const root = await fetch(server.url)
+    const root = await fetch(server.url, { headers: frameHeaders })
     expect(await root.text()).toContain('<meta name="center-available" content="no">')
     const options = await fetch(new URL('options.js', server.url), { headers: { Origin: 'null' } })
     expect(options.status).toBe(200)
@@ -105,7 +106,7 @@ test('the center dashboard serves relative assets and read-only usage on loopbac
   const queried: string[] = []
   const hostDirectory = await mkdtemp(join(tmpdir(), 'usage-hub-display-'))
   const settingsPath = join(hostDirectory, 'settings.json')
-  const server = serveDiagnostics(createDiagnostics(revision), 0, async url => {
+  const server = serveDiagnostics(createDiagnostics(revision, 'center'), 0, async url => {
     const period = url.searchParams.get('period')
     queried.push(`${url.pathname}:${period}`)
     if (period === 'fail') throw new Error('fixture private error')
@@ -116,14 +117,24 @@ test('the center dashboard serves relative assets and read-only usage on loopbac
   }
   try {
     expect(server.url.hostname).toBe('127.0.0.1')
+    for (const path of ['', 'dashboard/', 'configuration/', '?view=center-setup']) {
+      const url = new URL(path, server.url)
+      const direct = await fetch(url, { headers: { 'Sec-Fetch-Dest': 'document' } })
+      expect(direct.status).toBe(403)
+      expect(direct.headers.get('content-type')).toContain('text/plain')
+      expect((await fetch(url)).status).toBe(403)
+    }
+    expect(await (await fetch(server.url, { headers: frameHeaders })).text()).toContain('<meta name="center-available" content="yes">')
     const dashboard = new URL('dashboard/', server.url)
-    const page = await read(dashboard)
+    const page = await read(dashboard, { headers: frameHeaders })
     expect(page.status).toBe(200)
     expect(page.headers.get('content-type')).toContain('text/html')
     const csp = page.headers.get('content-security-policy')
     expect(csp).toContain("default-src 'none'")
     expect(csp).toContain("connect-src 'self'")
+    expect(csp).toContain("img-src 'self'")
     const html = await page.text()
+    expect(html).toContain('<html lang="en" hidden data-locale-pending>')
     const assets = [...html.matchAll(/<(?:link|script)\b[^>]*\b(?:src|href)="([^"]+)"/gu)].map(match => match[1])
     expect(assets).toEqual(['../theme.css', '../shared.css', 'dashboard.css', '../options.js', '../messages.js', '../i18n.js', '../host.js',
       'format.js', 'controls.js', 'charts.js', 'overview.js', 'requests.js', 'sessions.js', 'context.js', 'dashboard.js', '../segmented.js'])
@@ -133,6 +144,13 @@ test('the center dashboard serves relative assets and read-only usage on loopbac
       expect(response.headers.get('content-type')).toContain(asset.endsWith('.css') ? 'text/css' : 'text/javascript')
       expect(await response.text()).not.toBeEmpty()
     }
+    for (const [file, mime] of [['workbuddy-color.svg', 'image/svg+xml'], ['orca.png', 'image/png'], ['cursor.svg', 'image/svg+xml']]) {
+      const response = await read(new URL(`icons/${file}`, dashboard))
+      expect(response.status).toBe(200)
+      expect(response.headers.get('content-type')).toBe(mime)
+      expect((await response.arrayBuffer()).byteLength).toBeGreaterThan(0)
+    }
+    expect((await read(new URL('icons/unknown.svg', dashboard))).status).toBe(404)
 
     const token = /name="usage-query-token" content="([a-f0-9]{64})"/.exec(html)?.[1]
     if (!token) throw new Error('dashboard did not provide a fixture token')
@@ -196,7 +214,7 @@ test('source management requires its management page token', async () => {
     ...(method === 'POST' ? { body: '{"name":"fixture"}' } : {}),
   })
   try {
-    const page = await fetch(new URL('configuration/', server.url))
+    const page = await fetch(new URL('configuration/', server.url), { headers: frameHeaders })
     expect(page.status).toBe(200)
     expect(page.headers.get('access-control-allow-origin')).toBeNull()
     expect(page.headers.get('cache-control')).toBe('no-store')
@@ -204,7 +222,7 @@ test('source management requires its management page token', async () => {
     const token = /name="usage-admin-token" content="([a-f0-9]{64})"/.exec(await page.text())?.[1]
     if (!token) throw new Error('management page did not provide a fixture token')
     const allowed = { Origin: 'null', 'X-Magpie-Usage-Admin': token }
-    const html = await (await fetch(new URL('dashboard/', server.url))).text()
+    const html = await (await fetch(new URL('dashboard/', server.url), { headers: frameHeaders })).text()
     const queryToken = /name="usage-query-token" content="([a-f0-9]{64})"/.exec(html)?.[1]
     if (!queryToken) throw new Error('dashboard did not provide a fixture token')
     expect(queryToken).not.toBe(token)
@@ -242,8 +260,18 @@ test('source enrollment accepts a POST only from a page holding its enrollment t
       'api/usage', 'api/usage/sessions', 'api/usage/hours', 'api/usage/heatmap', 'api/usage-display']) {
       expect((await fetch(new URL(path, server.url))).status).toBe(404)
     }
-    const page = await fetch(new URL('?view=source', server.url))
+    for (const path of ['', '?view=source', '?view=source-desktop', '?view=center-setup', `?revision=${revision}`]) {
+      const url = new URL(path, server.url)
+      expect((await fetch(url, { headers: { 'Sec-Fetch-Dest': 'document' } })).status).toBe(403)
+      expect((await fetch(url)).status).toBe(403)
+    }
+    const page = await fetch(new URL('?view=source', server.url), { headers: frameHeaders })
     const markup = await page.text()
+    expect(markup).toContain('<html lang="en" hidden data-locale-pending>')
+    const root = await fetch(server.url, { headers: frameHeaders })
+    expect(root.status).toBe(200)
+    expect(await root.text()).toBe(markup)
+    expect(await (await fetch(new URL(`?revision=${revision}`, server.url), { headers: frameHeaders })).text()).toContain('<meta name="center-available" content="no">')
     expect(markup.indexOf('src="i18n.js"')).toBeGreaterThan(markup.indexOf('src="messages.js"'))
     expect(markup.indexOf('src="host.js"')).toBeGreaterThan(markup.indexOf('src="i18n.js"'))
     for (const asset of ['messages.js', 'i18n.js']) {
@@ -251,7 +279,7 @@ test('source enrollment accepts a POST only from a page holding its enrollment t
     }
     const token = /name="usage-enrollment-token" content="([a-f0-9]{64})"/.exec(markup)?.[1]
     if (!token) throw new Error('missing fixture enrollment token')
-    const desktop = await fetch(new URL('?view=source-desktop', server.url))
+    const desktop = await fetch(new URL('?view=source-desktop', server.url), { headers: frameHeaders })
     const desktopMarkup = await desktop.text()
     expect(desktopMarkup).toContain('data-source-service data-source-desktop')
     expect(desktopMarkup).toContain(`name="usage-enrollment-token" content="${token}"`)
@@ -311,7 +339,7 @@ test('serves the configuration document at one path and resolves its shared asse
   const server = serveDiagnostics(createDiagnostics(revision), 0)
   try {
     const url = new URL('configuration/?back=%3Fperiod%3D30d', server.url)
-    const response = await fetch(url)
+    const response = await fetch(url, { headers: frameHeaders })
     expect(response.status).toBe(200)
     expect(response.headers.get('content-type')).toContain('text/html')
     expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'self'")
@@ -358,7 +386,7 @@ test('page keys survive Bun replacement under the same Magpie host and are scope
     for (const pid of [41001, 41001, 41002]) {
       const service = await start(pid)
       try {
-        const page = await (await fetch(new URL('dashboard/', service.url))).text()
+        const page = await (await fetch(new URL('dashboard/', service.url), { headers: frameHeaders })).text()
         expect(page).toContain(`name="usage-query-token" content="${pid === 41001 ? query : otherQuery}"`)
         for (const path of ['api/usage', 'api/usage/sessions', 'api/usage/hours', 'api/usage/heatmap', 'api/usage-display']) {
           const call = (token: string) => fetch(new URL(path, service.url), { headers: { 'X-Magpie-Usage-Query': token } })

@@ -16,12 +16,13 @@
   let reconnecting
   let serviceRevision = ''
   let optionsWriting = Promise.resolve()
+  let leavingSettings
 
   function route() {
     const { hash } = window.location
     const params = new URLSearchParams(hash.slice(1))
     const selected = params.get('view')
-    const view = panels.has(selected) ? selected : 'sources'
+    const view = panels.has(selected) ? selected : 'settings'
     return { view, hash: selected === 'sources' ? options.sourceFragment(hash) : '',
       revision: view === 'status' ? options.revision(params.get('revision')) : '' }
   }
@@ -45,6 +46,18 @@
   function show() {
     const next = route()
     if (next.view === current?.view && next.hash === current.hash && next.revision === current.revision) return
+    const settings = panels.get('settings')
+    if (current?.view === 'settings' && next.view !== 'settings' && settings.needsLeave?.()) {
+      const target = address(next.view, next.hash, next.revision)
+      replaceHash(address('settings'))
+      leavingSettings ??= settings.confirmLeave().then(allowed => {
+        if (allowed) {
+          replaceHash(target)
+          show()
+        }
+      }).finally(() => { leavingSettings = undefined })
+      return
+    }
     const activeElement = document.activeElement
     const moveFocus = current && next.view !== current.view && activeElement?.closest?.(`#config-${current.view}`)
     if (next.view !== current?.view) panels.get(current?.view)?.leave?.()

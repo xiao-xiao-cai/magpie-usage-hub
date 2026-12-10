@@ -61,6 +61,7 @@ function phaseTone(phase) {
 }
 
 function showStatus(status) {
+  byId('runtime-card').hidden = false
   const matches = !savedRevision || status.loadedRevision === savedRevision
   const applied = !savedRevision || status.appliedRevision === savedRevision
   byId('status').hidden = !matches
@@ -120,6 +121,7 @@ function showTime(id, visible, value, empty) {
 
 function showSources(sources, refreshNotice = true) {
   const list = byId('source-diagnostics-list')
+  list.hidden = !sources.length
   const expanded = new Set([...list.children].filter(item => item.open).map(item => item.dataset.sourceId))
   const focused = document.activeElement?.closest?.('[data-source-id]')?.dataset.sourceId
   let focusTarget
@@ -143,18 +145,26 @@ function showSources(sources, refreshNotice = true) {
 }
 
 async function refreshSources(current) {
-  if (!lastSources) statusText('source-diagnostics-notice', () => t('Loading source sync status…'), 'pending')
+  const first = !lastSources
+  const finishLoading = usageHubOptions.deferLoading(current.signal, () => {
+    byId('refresh').classList.add('reading')
+    if (first) statusText('source-diagnostics-notice', () => t('Loading source sync status…'), 'pending')
+  })
   try {
     const snapshot = await requestSources(config, undefined, AbortSignal.any([current.signal, AbortSignal.timeout(6_000)]))
+    await finishLoading(first)
     if (request === current) {
-      lastSources = snapshot.sources.filter(source => source.transport === 'push')
-      showSources(lastSources)
+      const sources = snapshot.sources.filter(source => source.transport === 'push')
+      if (!lastSources || JSON.stringify(sources) !== JSON.stringify(lastSources)) {
+        lastSources = sources
+        showSources(sources)
+      } else statusText('source-diagnostics-notice', sources.length ? '' : () => t('No remote sources are registered.'))
     }
   } catch (error) {
     if (request !== current) return
     statusText('source-diagnostics-notice', error?.cause?.code === 'admin_token_invalid' ? () => t('The management session expired. Reopen Configuration.')
       : lastSources ? () => t('Refresh failed. Showing the last source status. You can try again.') : () => t('Could not load source status. Refresh and try again.'), 'error')
-  }
+  } finally { void finishLoading() }
 }
 
 async function refresh() {
@@ -162,7 +172,15 @@ async function refresh() {
   request?.abort()
   const current = new AbortController()
   request = current
-  if (!lastStatus) statusText('notice', () => t('Loading background status…'), 'pending')
+  const first = !lastStatus
+  if (first) byId('runtime-card').hidden = true
+  const finishLoading = usageHubOptions.deferLoading(current.signal, () => {
+    byId('refresh').classList.add('reading')
+    if (first) {
+      byId('runtime-card').hidden = false
+      statusText('notice', () => t('Loading background status…'), 'pending')
+    }
+  })
   try {
     await config.waitForService()
     if (current.signal.aborted) return
@@ -172,20 +190,26 @@ async function refresh() {
     if (!response.ok) throw new Error()
     const status = await response.json()
     if (status?.schema !== 'magpie-usage-hub/status-v1') throw new Error()
+    await finishLoading(first)
     if (request === current) {
+      if (readFailed || !lastStatus || JSON.stringify(status) !== JSON.stringify(lastStatus)) showStatus(status)
       readFailed = false
       lastStatus = status
-      showStatus(status)
       if (!byId('source-diagnostics').hidden) await refreshSources(current)
     }
   } catch {
     if (request === current) {
       readFailed = true
+      byId('runtime-card').hidden = false
       statusText('notice', lastStatus ? () => t('Refresh failed. Showing the last known status. You can try again.')
         : () => t('Could not load background status. Refresh or check the Magpie plugin logs.'), 'error')
     }
   } finally {
-    if (request === current) request = undefined
+    void finishLoading()
+    if (request === current) {
+      request = undefined
+      byId('refresh').classList.remove('reading')
+    }
   }
 }
 
@@ -194,6 +218,7 @@ function stop() {
   poll = undefined
   request?.abort()
   request = undefined
+  byId('refresh').classList.remove('reading')
 }
 
 function updatePolling() {

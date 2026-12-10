@@ -231,6 +231,15 @@ const requestsPage = (() => {
 
   function renderHours(rows, facets) {
     const box = byId('hours-table')
+    if (!rows) {
+      box.replaceChildren(...Array.from({ length: 5 }, () => {
+        const row = element('div', undefined, 'led-sk')
+        row.append(skeleton('sk-line'))
+        return row
+      }))
+      box.hidden = false
+      return
+    }
     if (!rows.length) { box.replaceChildren(sectionEmpty('No hourly totals in this period')); box.hidden = false; return }
     const table = element('table', undefined, 'data-table hours-table')
     table.setAttribute('aria-label', t('Hourly totals'))
@@ -257,5 +266,7 @@ const requestsPage = (() => {
     setPressed('heat', ['tokens', 'calls', 'cost'], state.heat)
   }
 
-  return { render, renderYear, renderHours }
+  function renderLoading() { renderHours() }
+
+  return { render, renderLoading, renderYear, renderHours }
 })()

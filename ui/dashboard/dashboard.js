@@ -66,14 +66,37 @@ try {
 let state = decodeState(location.search)
 tabStates[state.view] = state
 const snapshots = new Map()
+const drawings = Object.fromEntries(views.map(view => [view, {}]))
 let deviceFacets = []
 let mainRead
 let pageRead
 let yearRead
 let yearCache
+let readingTimer
 let lastRefreshStarted = -Infinity
+const { loadingDelay, waitForRead, deferLoading } = usageHubOptions
 
 function keyFor(selection = state) { return `${selection.view}?${primaryParams(selection)}` }
+function sameData(a, b) { return a === b || JSON.stringify(a) === JSON.stringify(b) }
+
+function clearDrawings() {
+  for (const view of views) drawings[view] = {}
+}
+
+function updateReading() {
+  const button = byId('refresh')
+  const reading = Boolean(mainRead || pageRead || yearRead)
+  if (!reading) {
+    clearTimeout(readingTimer)
+    readingTimer = undefined
+    button.classList.remove('reading')
+  } else if (readingTimer === undefined && !button.classList.contains('reading')) {
+    readingTimer = setTimeout(() => {
+      readingTimer = undefined
+      if (mainRead || pageRead || yearRead) button.classList.add('reading')
+    }, loadingDelay)
+  }
+}
 
 function currentSnapshot() {
   const snapshot = snapshots.get(state.view)
@@ -88,9 +111,9 @@ function saveNavigation(mode = 'replace') {
     if (mode === 'push') history.pushState(null, '', search)
     else history.replaceState(null, '', search)
   }
-  const settings = `../configuration/?${new URLSearchParams({ back: search })}#view=sources`
-  byId('settings').href = settings
-  byId('register').href = `${settings}&add=`
+  const configuration = `../configuration/?${new URLSearchParams({ back: search })}`
+  byId('settings').href = `${configuration}#view=settings`
+  byId('register').href = `${configuration}#view=sources&add=`
 }
 
 function updateFilters(snapshot = snapshots.get(state.view)) {
@@ -123,7 +146,6 @@ function syncNavigation(mode = 'replace') {
   const customLabel = state.period === 'custom' && rangeClock ? describeCustomRange() : t('Custom')
   localText(byId('custom-period-label'), customLabel)
   byId('period-custom').title = customLabel
-  byId('loading').dataset.view = state.view
   updateFilters()
 }
 
@@ -133,7 +155,8 @@ function changeState(patch, fetchData = true) {
   if (patch.period && patch.period !== 'custom') state.recentHours = 0
   syncNavigation('push')
   if (fetchData) void refresh()
-  else if (currentSnapshot()) renderCurrent(currentSnapshot())
+  else if (currentSnapshot()) renderCurrent(currentSnapshot(), false)
+  else renderPending()
 }
 
 function changeView(view, nextState, mode = 'push') {
@@ -180,16 +203,7 @@ async function query(path, params, signal) {
     if (response && ![502, 503, 504].includes(response.status)) break
     await response?.body?.cancel().catch(() => {})
     if (attempt === 3) throw new Error('unavailable')
-    await new Promise(resolve => {
-      function finish() {
-        clearTimeout(timer)
-        signal.removeEventListener('abort', finish)
-        resolve()
-      }
-      const timer = setTimeout(finish, 1500)
-      signal.addEventListener('abort', finish, { once: true })
-      if (signal.aborted) finish()
-    })
+    await waitForRead(signal, 1500)
   }
   if (response.status === 403) throw new Error('query_token_invalid')
   if (!response.ok) {
@@ -205,6 +219,9 @@ function cancelReads() {
   pageRead?.abort()
   yearRead?.abort()
   mainRead = pageRead = yearRead = undefined
+  for (const id of ['scope-time', 'year-heatmap', 'year-point', 'hours-table', 'rows-table']) byId(id).setAttribute('aria-busy', 'false')
+  for (const id of ['requests', 'hours-table', 'scope-time']) byId(id).classList.remove('led-pending')
+  updateReading()
 }
 
 function validateRange(data) {
@@ -234,41 +251,111 @@ function newPage(data) {
   return { rows: data.rows, next: data.nextPage, tokens: [null, data.nextPage], index: 0, retryIndex: 0, range: data.range }
 }
 
-function renderPagination(snapshot) {
+function renderPagination(snapshot, force = false) {
   const prefix = snapshot.view === 'sessions' ? 'rows' : 'hours'
   const page = snapshot.page
+  const displayPage = page ?? snapshot.stalePage?.page
   const pending = Boolean(pageRead || mainRead)
-  byId(`${prefix}-pages`).hidden = !page || !(page.index || page.next)
+  byId(`${prefix}-pages`).hidden = !displayPage || !(displayPage.index || displayPage.next)
   byId(`${prefix}-previous`).disabled = pending || !page?.index
   byId(`${prefix}-next`).disabled = pending || !page?.next
-  if (!page) { byId(`${prefix}-table`).hidden = true; return }
-  if (prefix === 'rows') sessionsPage.renderRows(page.rows, snapshot.data.facets)
-  else requestsPage.renderHours(page.rows, snapshot.data.facets)
-  byId(`${prefix}-page`).textContent = t('Page {page}', { page: number.format(page.index + 1) })
+  if (!displayPage) return
+  const drawing = drawings[snapshot.view]
+  const rows = displayPage.rows
+  const facets = page ? snapshot.data.facets : snapshot.stalePage?.facets ?? snapshot.data.facets
+  const displayKey = !page && snapshot.stalePage ? snapshot.stalePage.key : snapshot.key
+  if (force || drawing.page?.key !== displayKey || !sameData(drawing.page.rows, rows) || !sameData(drawing.page.facets, facets)) {
+    if (prefix === 'rows') sessionsPage.renderRows(rows, facets)
+    else requestsPage.renderHours(rows, facets)
+    drawing.page = { key: displayKey, rows, facets }
+  }
+  byId(`${prefix}-page`).textContent = t('Page {page}', { page: number.format(displayPage.index + 1) })
 }
 
-function renderCurrent(snapshot) {
-  hideExactTooltip()
-  const focusId = byId('results').contains(document.activeElement) && document.activeElement?.id
-  const { data, readAt, view } = snapshot
+function renderAnnual(force = false) {
+  const data = yearCache?.data
+  const section = byId('year-heatmap').closest('section')
+  section.hidden = !data && !byId('year-notice').textContent
+  if (!data) return
+  const drawing = drawings.requests
+  if (force || drawing.year?.filters !== yearCache.key || drawing.year.metric !== state.heat || !sameData(drawing.year.data, data)) {
+    requestsPage.renderYear(data)
+    drawing.year = { filters: yearCache.key, metric: state.heat, data }
+  }
+}
+
+function renderScope(snapshot) {
+  const { data, readAt } = snapshot
   setDashboardZone(data.range.timeZone)
-  updateFilters(snapshot)
   byId('range-label').textContent = formatRange(data.range.from, data.range.to)
   const time = byId('read-at')
   time.dateTime = readAt
   time.textContent = timeFormats.clock.format(Date.parse(readAt))
   time.title = timeFormats.full.format(Date.parse(readAt))
   byId('scope-time').hidden = false
-  localText(byId('custom-period-label'), state.period === 'custom' ? describeCustomRange() : t('Custom'))
-  pages[view].render(data)
-  if (view === 'requests') {
-    const year = yearCache?.key === snapshot.filters ? yearCache.data : null
-    if (year) requestsPage.renderYear(year)
-    else { byId('year-heatmap').replaceChildren(); byId('year-point').textContent = '' }
-    renderPagination(snapshot)
-  } else if (view === 'sessions') renderPagination(snapshot)
+  byId('scope-time').setAttribute('aria-busy', 'false')
+}
+
+function renderCurrent(snapshot, force = true) {
+  const focusId = byId('results').contains(document.activeElement) && document.activeElement?.id
   byId('results').hidden = false
+  const { data, view } = snapshot
+  const drawing = drawings[view]
+  const selection = searchFor(state)
+  const redraw = force || drawing.selection !== selection || !sameData(drawing.data, data)
+  const pane = byId(view)
+  if (view === 'requests' && snapshot.stalePage && pane.classList.contains('led-pending')) byId('hours-table').classList.add('led-pending')
+  pane.classList.remove('loading', 'led-pending')
+  byId('scope-time').classList.remove('led-pending')
+  for (const section of pane.querySelectorAll('[data-load-after]')) section.hidden = false
+  renderScope(snapshot)
+  updateFilters(snapshot)
+  localText(byId('custom-period-label'), state.period === 'custom' ? describeCustomRange() : t('Custom'))
+  if (redraw) {
+    hideExactTooltip()
+    pages[view].render(data)
+  }
+  drawing.selection = selection
+  drawing.data = data
+  if (view === 'requests') {
+    renderAnnual(force)
+    renderPagination(snapshot, force)
+  } else if (view === 'sessions') renderPagination(snapshot, force)
   if (focusId && document.activeElement !== byId(focusId)) byId(focusId)?.focus({ preventScroll: true })
+}
+
+function renderPending() {
+  hideExactTooltip()
+  const previous = snapshots.get(state.view)
+  const pane = byId(state.view)
+  if (previous) {
+    byId('results').hidden = false
+    renderScope(previous)
+    if (['requests', 'sessions'].includes(state.view)) {
+      const prefix = state.view === 'requests' ? 'hours' : 'rows'
+      byId(`${prefix}-previous`).disabled = byId(`${prefix}-next`).disabled = true
+    }
+    return
+  }
+  byId('scope-time').hidden = true
+  byId('results').hidden = !pane.classList.contains('loading')
+  if (state.view === 'context' && mainRead && !byId('results').hidden) contextPage.renderLoading()
+}
+
+function renderLoading() {
+  const pane = byId(state.view)
+  pane.classList.add('loading')
+  for (const section of pane.querySelectorAll('[data-load-after]')) section.hidden = true
+  const drawing = drawings[state.view]
+  drawing.selection = drawing.data = drawing.page = undefined
+  pages[state.view].renderLoading()
+  if (state.view === 'requests') {
+    renderAnnual()
+    byId('hours-pages').hidden = true
+  } else if (state.view === 'sessions') {
+    byId('rows-pages').hidden = true
+  }
+  byId('results').hidden = false
 }
 
 function failureNotice(prefix, error, loaded) {
@@ -283,20 +370,31 @@ async function loadYear(snapshot) {
   yearRead?.abort()
   const controller = new AbortController()
   yearRead = controller
-  const loaded = yearCache?.key === snapshot.filters
-  notice('year', () => t(loaded ? 'Refreshing. Showing the last successful result.' : 'Loading usage…'), 'pending')
+  updateReading()
+  const loaded = Boolean(yearCache)
+  byId('year-heatmap').setAttribute('aria-busy', 'true')
+  byId('year-point').setAttribute('aria-busy', 'true')
+  notice('year', '')
   try {
     const data = await query('usage/heatmap', new URLSearchParams(snapshot.filters), controller.signal)
     if (yearRead !== controller || currentSnapshot() !== snapshot) return
     validateRange(data)
     if (!Array.isArray(data.days)) throw new Error('query_failed')
     yearCache = { key: snapshot.filters, data }
-    requestsPage.renderYear(data)
+    renderAnnual()
     notice('year', '')
   } catch (error) {
-    if (yearRead === controller && currentSnapshot() === snapshot) failureNotice('year', error, loaded)
+    if (yearRead === controller && currentSnapshot() === snapshot) {
+      failureNotice('year', error, loaded)
+      byId('year-heatmap').closest('section').hidden = false
+    }
   } finally {
-    if (yearRead === controller) yearRead = undefined
+    if (yearRead === controller) {
+      yearRead = undefined
+      byId('year-heatmap').setAttribute('aria-busy', 'false')
+      byId('year-point').setAttribute('aria-busy', 'false')
+      updateReading()
+    }
   }
 }
 
@@ -309,16 +407,26 @@ async function loadPage(snapshot, index, reset = false) {
   if (index) params.set('page', previous.tokens[index])
   const controller = new AbortController()
   pageRead = controller
-  notice(prefix, () => t(previous ? 'Refreshing. Showing the last successful result.' : 'Loading usage…'), 'pending')
+  updateReading()
+  byId(`${prefix}-table`).setAttribute('aria-busy', 'true')
+  notice(prefix, '')
   byId(`${prefix}-previous`).disabled = byId(`${prefix}-next`).disabled = true
+  const table = byId(`${prefix}-table`)
+  const first = prefix === 'hours' && !previous && !snapshot.stalePage && table.hidden
+  const dim = prefix === 'hours' && (snapshot.stalePage || (previous && previous.index !== index)) && !table.classList.contains('led-pending')
+  const finishLoading = first ? deferLoading(controller.signal, () => requestsPage.renderHours())
+    : dim ? deferLoading(controller.signal, () => table.classList.add('led-pending')) : undefined
   try {
     const data = await query(path, params, controller.signal)
     if (pageRead !== controller || currentSnapshot() !== snapshot) return
     validateRange(data)
     if (!Array.isArray(data.rows)) throw new Error('query_failed')
+    await finishLoading?.(first)
+    if (pageRead !== controller || currentSnapshot() !== snapshot) return
     const page = reset || index === 0 ? newPage(data) : { ...previous, rows: data.rows, next: data.nextPage, index, retryIndex: index, range: data.range }
     page.tokens[index + 1] = data.nextPage
     snapshot.page = page
+    snapshot.stalePage = undefined
     snapshot.retryIndex = index
     notice(prefix, '')
   } catch (error) {
@@ -329,11 +437,15 @@ async function loadPage(snapshot, index, reset = false) {
       return
     }
     snapshot.retryIndex = index
-    failureNotice(prefix, error, Boolean(previous))
+    failureNotice(prefix, error, Boolean(previous || snapshot.stalePage))
   } finally {
+    void finishLoading?.()
     if (pageRead === controller) {
       pageRead = undefined
+      table.classList.remove('led-pending')
+      byId(`${prefix}-table`).setAttribute('aria-busy', 'false')
       renderPagination(snapshot)
+      updateReading()
     }
   }
 }
@@ -344,29 +456,41 @@ async function refresh(sourceUnavailable = false) {
   const view = selection.view
   const key = keyFor(selection)
   const previous = currentSnapshot()
+  const last = snapshots.get(view)
   const controller = new AbortController()
   mainRead = controller
+  updateReading()
   lastRefreshStarted = Date.now()
-  notice('', () => t(previous ? 'Refreshing. Showing the last successful result.' : 'Loading usage…'), 'pending')
-  byId('loading').hidden = Boolean(previous)
-  byId('results').hidden = !previous
-  byId('scope-time').hidden = !previous
+  notice('', '')
   byId('results').setAttribute('aria-busy', 'true')
   for (const prefix of ['rows', 'hours', 'year']) notice(prefix, '')
-  if (previous) renderCurrent(previous)
+  if (!last) {
+    byId(view).classList.remove('loading')
+    if (view === 'requests') byId('hours-table').hidden = true
+  }
+  if (previous) renderCurrent(previous, false)
+  else renderPending()
+  const finishLoading = !last ? deferLoading(controller.signal, renderLoading)
+    : !previous && view === 'requests' ? deferLoading(controller.signal, () => {
+      byId(view).classList.add('led-pending')
+      byId('scope-time').classList.add('led-pending')
+    }) : undefined
   try {
     const data = await readPrimary(selection, controller.signal)
     if (mainRead !== controller || keyFor() !== key) return
     validatePrimary(data, view)
+    const readAt = new Date().toISOString()
+    await finishLoading?.(!last)
+    if (mainRead !== controller || keyFor() !== key) return
     deviceFacets = data.facets.sources
-    const snapshot = { view, key, data, readAt: new Date().toISOString(), params: String(rangeParams(selection)),
+    const snapshot = { view, key, data, readAt, params: String(rangeParams(selection)),
       filters: String(filterParams(selection)), page: view === 'sessions' ? newPage(data) : previous?.page, retryIndex: 0 }
+    if (view === 'requests' && !snapshot.page) snapshot.stalePage = last?.page ? { key: last.key, page: last.page, facets: last.data.facets } : last?.stalePage
     snapshots.set(view, snapshot)
-    renderCurrent(snapshot)
+    renderCurrent(snapshot, false)
     notice('', sourceUnavailable ? () => t('The selected source is unavailable. Showing all sources.') : '')
     if (view === 'requests') {
       mainRead = undefined
-      byId('loading').hidden = true
       byId('results').setAttribute('aria-busy', 'false')
       void loadYear(snapshot)
       void loadPage(snapshot, 0, true)
@@ -379,15 +503,22 @@ async function refresh(sourceUnavailable = false) {
       void refresh(true)
       return
     }
-    if (previous) { snapshots.set(view, previous); renderCurrent(previous) }
-    else { snapshots.delete(view); byId('results').hidden = true }
-    failureNotice('', error, Boolean(previous))
+    if (previous) { snapshots.set(view, previous); renderCurrent(previous, false) }
+    else if (!last) {
+      snapshots.delete(view)
+      if (view === 'context') byId('context-cards').replaceChildren()
+    }
+    failureNotice('', error, Boolean(last))
   } finally {
+    void finishLoading?.()
     if (mainRead === controller) {
       mainRead = undefined
-      byId('loading').hidden = true
       byId('results').setAttribute('aria-busy', 'false')
+      byId('scope-time').setAttribute('aria-busy', 'false')
+      byId(view).classList.remove('led-pending')
+      byId('scope-time').classList.remove('led-pending')
       if (['requests', 'sessions'].includes(view) && currentSnapshot()) renderPagination(currentSnapshot())
+      updateReading()
     }
   }
 }
@@ -452,16 +583,21 @@ function visibilityChanged() {
   closePopups()
   cancelReads()
   byId('results').setAttribute('aria-busy', 'false')
-  byId('loading').hidden = true
 }
 window.addEventListener('focus', resumeRefresh)
 window.addEventListener('usage-host-visibility', visibilityChanged)
 document.addEventListener('visibilitychange', visibilityChanged)
-window.addEventListener('usage-display-change', () => { if (currentSnapshot()) renderCurrent(currentSnapshot()) })
+window.addEventListener('usage-display-change', () => {
+  clearDrawings()
+  if (currentSnapshot()) renderCurrent(currentSnapshot())
+  else renderPending()
+})
 window.addEventListener('usage-locale-change', () => {
+  clearDrawings()
   repaintControls()
   syncNavigation()
   if (currentSnapshot()) renderCurrent(currentSnapshot())
+  else renderPending()
 })
 
 syncNavigation()

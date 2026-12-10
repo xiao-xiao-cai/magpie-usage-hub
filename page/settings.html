@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-locale-pending>
+<html lang="en" hidden data-locale-pending>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -17,12 +17,11 @@
 <body>
   <main class="workspace config-workspace" aria-label="Hub settings" data-t-aria-label="Hub settings">
     <header class="page-toolbar config-toolbar">
-      <nav class="config-nav" aria-label="Configuration pages" data-t-aria-label="Configuration pages"><a id="sources-link" class="quiet" hidden data-t="Source management">Source management</a><span class="quiet" aria-current="page" data-t="Hub settings">Hub settings</span><a id="diagnostic-link" class="quiet" hidden data-t="Diagnostics">Diagnostics</a></nav>
+      <nav class="config-nav" aria-label="Configuration pages" data-t-aria-label="Configuration pages"><span class="quiet" aria-current="page" data-t="Hub settings">Hub settings</span><a id="sources-link" class="quiet" hidden data-t="Source management">Source management</a><a id="diagnostic-link" class="quiet" hidden data-t="Diagnostics">Diagnostics</a></nav>
       <a id="return-dashboard" class="quiet" hidden data-t="Back to dashboard">Back to dashboard</a>
     </header>
 
     <section class="settings-content" aria-label="Hub settings" data-t-aria-label="Hub settings">
-      <div class="config-actions"><a id="change-role" class="quiet" href="index.html?role=choose" data-t="Change device role">Change device role</a><a id="local-collection-link" class="quiet" href="#view=sources" data-config-view="sources" hidden data-t="Configure local collection on the hub">Configure local collection on the hub</a></div>
       <div id="settings-recovery" hidden>
         <ul id="options-difference" class="difference" hidden></ul>
         <div class="config-actions">
@@ -32,11 +31,12 @@
         </div>
       </div>
       <form id="settings-form" novalidate>
-        <fieldset id="settings-fields" disabled aria-label="Hub settings" data-t-aria-label="Hub settings">
+        <p id="settings-loading" class="feedback" role="status" hidden data-t="Loading settings…">Loading settings…</p>
+        <fieldset id="settings-fields" disabled hidden aria-label="Hub settings" data-t-aria-label="Hub settings">
           <section class="config-group" aria-labelledby="collection-heading">
             <header class="config-group-head"><h2 id="collection-heading" class="group-label" data-t="Local gateway">Local gateway</h2></header>
             <div class="panel config-card">
-              <p id="settings-message" class="config-card-body feedback status-text" role="status" data-tone="pending" data-t="Loading settings…">Loading settings…</p>
+              <p id="settings-message" class="config-card-body feedback status-text" role="status"></p>
               <div class="form-field config-row">
                 <div><label for="centerGatewayUrl" data-t="Gateway URL">Gateway URL</label><small id="gateway-hint" data-t="Leave blank to use the local loopback gateway.">Leave blank to use the local loopback gateway.</small></div>
                 <input id="centerGatewayUrl" type="url" placeholder="http://127.0.0.1:3425" autocomplete="off" spellcheck="false" aria-describedby="gateway-hint">
@@ -71,6 +71,9 @@
                   <dt><span data-t="Enrollment address">Enrollment address</span><small id="report-address-hint" hidden></small></dt>
                   <dd><code id="report-address">—</code></dd>
                 </div>
+                <div class="config-row" id="receiver-status-row" hidden>
+                  <dt data-t="Saved listener status">Saved listener status</dt><dd id="settings-receiver-status" class="status-text">—</dd>
+                </div>
               </dl>
               <details id="report-advanced" class="config-card-body config-advanced">
                 <summary class="disclosure" data-t="Advanced settings">Advanced settings</summary>
@@ -88,13 +91,45 @@
               <input id="timeZone" class="config-input-short" type="text" placeholder="Asia/Shanghai" autocomplete="off" spellcheck="false">
             </div>
           </section>
-          <div class="config-actions config-actions-end center-save-actions" id="center-setup-actions" hidden>
+          <div class="config-actions config-actions-end center-save-actions" id="center-setup-actions">
+            <p id="settings-runtime" class="status-text" role="status"></p>
             <a id="center-setup-back" class="quiet" href="index.html?role=choose" hidden data-t="Back to role selection">Back to role selection</a>
-            <button type="submit" class="primary" data-t="Save hub settings">Save hub settings</button>
+            <button id="save-settings" type="submit" class="primary" disabled data-t="Save hub settings">Save hub settings</button>
+            <a id="continue-to-sources" class="quiet primary" href="#view=sources" hidden data-t="Go to source management">Go to source management</a>
           </div>
         </fieldset>
       </form>
+      <section class="config-group" id="device-role-group" aria-labelledby="device-role-heading" hidden>
+        <header class="config-group-head"><h2 id="device-role-heading" class="group-label" data-t="Device">Device</h2></header>
+        <dl class="panel config-card config-rows">
+          <div class="config-row">
+            <dt data-t="Device role">Device role</dt>
+            <dd class="config-actions config-actions-end"><span data-t="Hub">Hub</span><a id="change-role" class="quiet" href="index.html?role=choose" data-t="Change" aria-label="Change device role" data-t-aria-label="Change device role">Change</a></dd>
+          </div>
+        </dl>
+      </section>
+      <section class="config-group" id="center-guide" aria-labelledby="center-guide-title" hidden>
+        <header class="config-group-head"><h2 id="center-guide-title" class="group-label" data-t="Set up the hub device">Set up the hub device</h2></header>
+        <div class="config-guide-body">
+          <ol>
+            <li data-t="Normally, leave the gateway URL blank to use Magpie's default local gateway.">Normally, leave the gateway URL blank to use Magpie's default local gateway.</li>
+            <li data-t="Enter the hub device's private IP. Leave the listen port blank to select a port automatically.">Enter the hub device's private IP. Leave the listen port blank to select a port automatically.</li>
+            <li data-t="Enter the allowed private network ranges. For example, for a source at 192.168.0.101, enter 192.168.0.101/32.">Enter the allowed private network ranges. For example, for a source at 192.168.0.101, enter 192.168.0.101/32.</li>
+            <li data-t="Select Save hub settings, check that the listener status is Listening, then open Source management to add a device.">Select Save hub settings, check that the listener status is Listening, then open Source management to add a device.</li>
+          </ol>
+          <p data-t="To collect usage only from the hub device, leave Listen IP blank, save the settings, then select Enable local collection in Source management.">To collect usage only from the hub device, leave Listen IP blank, save the settings, then select Enable local collection in Source management.</p>
+        </div>
+      </section>
       <div id="settings-saved" role="status" aria-atomic="true"></div>
+      <dialog id="settings-leave-dialog" class="panel" aria-labelledby="settings-leave-title" aria-describedby="settings-leave-text">
+        <h2 id="settings-leave-title" data-t="Save changes?">Save changes?</h2>
+        <p id="settings-leave-text" data-t="You have unsaved hub settings. Choose how to proceed.">You have unsaved hub settings. Choose how to proceed.</p>
+        <form method="dialog" class="config-actions">
+          <button id="settings-keep-editing" type="button" class="quiet" value="cancel" autofocus data-t="Continue editing">Continue editing</button>
+          <button id="settings-discard" type="button" class="danger-fill" value="discard" data-t="Discard changes">Discard changes</button>
+          <button id="settings-save-leave" type="button" class="primary" value="save" data-t="Save and leave">Save and leave</button>
+        </form>
+      </dialog>
     </section>
   </main>
 </body>

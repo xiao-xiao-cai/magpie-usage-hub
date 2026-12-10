@@ -49,7 +49,7 @@ function harness(hash = '', search = `?${backQuery}`) {
   Object.assign(document.getElementById('configuration-workspace'), {
     querySelectorAll() { return links },
   })
-  const links = ['sources', 'settings', 'status'].map(view => {
+  const links = ['settings', 'sources', 'status'].map(view => {
     const link = new Element(`${view}-link`, { configView: view }, document)
     link.href = `#view=${view}`
     return link
@@ -68,7 +68,7 @@ function harness(hash = '', search = `?${backQuery}`) {
     window, document, URL, URLSearchParams, AbortSignal, fetch: async () => new Response(), setTimeout,
   })
   const navigation = (window as typeof window & { usageHubConfig: {
-    register(view: string, panel: { enter(route: object): void; leave(): void }): void
+    register(view: string, panel: { enter(route: object): void; leave(): void; needsLeave?(): boolean; confirmLeave?(): Promise<boolean> }): void
     reopenSources(): void
   } }).usageHubConfig
   for (const view of ['sources', 'settings', 'status']) navigation.register(view, {
@@ -85,7 +85,8 @@ function harness(hash = '', search = `?${backQuery}`) {
 
 test('switches configuration panels and browser history without document navigation', () => {
   const ui = harness()
-  expect(ui.currentView).toBe('sources')
+  expect(ui.currentView).toBe('settings')
+  ui.route('#view=sources')
   ui.route('#view=settings')
   expect(ui.currentView).toBe('settings')
   expect(ui.panels.get('sources')?.hidden).toBe(true)
@@ -94,7 +95,7 @@ test('switches configuration panels and browser history without document navigat
   expect(ui.currentView).toBe('status')
   ui.route('#view=sources', 'popstate')
   expect(ui.currentView).toBe('sources')
-  expect(ui.left).toEqual(['sources', 'settings', 'status'])
+  expect(ui.left).toEqual(['settings', 'sources', 'settings', 'status'])
   expect(ui.location.assigned).toEqual([])
   expect(ui.dashboard.href).toBe(`http://127.0.0.1:3493/?${backQuery}`)
   expect(ui.links.find(link => link.dataset.configView === 'sources')?.attributes.get('aria-current')).toBe('page')
@@ -104,14 +105,33 @@ test('opens source and diagnostic deep links inside the shared configuration she
   const sources = harness('#view=sources&add=')
   expect(sources.currentView).toBe('sources')
   expect(sources.entered[0]).toContain('"hash":"#add"')
-  expect(sources.links[0].href).toBe('#view=sources&add=')
+  expect(sources.links[1].href).toBe('#view=sources&add=')
   sources.route('#view=settings')
-  expect(sources.links[0].href).toBe('#view=sources&add=')
+  expect(sources.links[1].href).toBe('#view=sources&add=')
   const status = harness(`#view=status&revision=${revision}`)
   expect(status.currentView).toBe('status')
   expect(status.entered[0]).toContain(`"revision":"${revision}"`)
   expect(harness(`#add=${revision}`).entered[0]).toContain('"hash":""')
   expect(harness('#view=unrecognized&source=local').entered[0]).toContain('"hash":""')
+})
+
+test('guards history navigation away from dirty settings', async () => {
+  const ui = harness('#view=settings')
+  let dirty = true
+  let allow = false
+  ui.navigation.register('settings', { enter() {}, leave() {}, needsLeave: () => dirty, async confirmLeave() {
+    if (allow) dirty = false
+    return allow
+  } })
+  ui.route('#view=sources', 'popstate')
+  await Bun.sleep(0)
+  expect(ui.currentView).toBe('settings')
+  expect(ui.location.hash).toBe('#view=settings')
+  allow = true
+  ui.route('#view=status', 'popstate')
+  await Bun.sleep(0)
+  expect(ui.currentView).toBe('status')
+  expect(ui.location.hash).toBe('#view=status')
 })
 
 test('reopens sources with a new document and a normalized return location', () => {
@@ -126,4 +146,20 @@ test('reopens sources with a new document and a normalized return location', () 
   extra.navigation.reopenSources()
   expect(extra.location.reloaded).toBe(0)
   expect(extra.location.assigned).toEqual([`http://127.0.0.1:3493/configuration/?${backQuery}${fragment}`])
+})
+
+test('the unavailable center entry opens the shared settings page and preserves the dashboard return', async () => {
+  const entry = readFileSync(new URL('../../ui/entry.js', import.meta.url), 'utf8')
+  const document = new DocumentState()
+  const location = new URL(`http://127.0.0.1:3493/?revision=${revision}`)
+  Object.assign(document, { querySelector: () => ({ content: 'no' }) })
+  runInNewContext(entry, {
+    window: { usageHubHost: { backSearch: () => back }, usageHubLocale: { t: (text: string) => text, text() {} } },
+    usageHubOptions: { revision: (value: string) => value, async serviceStatus() { return { role: 'center', loadedRevision: revision, phase: 'blocked' } } },
+    URL, URLSearchParams, location, document, setTimeout,
+  })
+  await Bun.sleep(0)
+  const link = document.getElementById('configure')
+  expect(link.hidden).toBe(false)
+  expect(link.href).toBe(`http://127.0.0.1:3493/configuration/?${backQuery}#view=settings`)
 })

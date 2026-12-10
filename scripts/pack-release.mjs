@@ -51,18 +51,21 @@ const files = [
   'CHANGELOG.md',
   'LICENSE',
   'README.md',
+  'README.zh-CN.md',
   'server.ts',
   ...runtimeFiles('src', /(?<!\.d)\.ts$/),
   ...migrationFiles('src/state/migrations/center'),
   ...migrationFiles('src/state/migrations/aggregate'),
   ...runtimeFiles('page', /\.(css|html|js)$/),
-  ...runtimeFiles('ui', /\.(css|html|js)$/),
+  ...runtimeFiles('ui', /\.(css|html|js)$|^ui\/dashboard\/icons\/[^/]+\.(svg|png)$/),
 ].sort();
 assert(files.includes(exports['./server'].replace(/^\.\//, '')), 'Missing server export');
 assert(files.includes(magpie.page.file), 'Missing Magpie page');
 assert(files.includes('ui/index.html'), 'Missing dashboard entry');
-assert(!/(?:docs\/|\.agents\/|AGENTS\.md)/.test(readFileSync(join(root, 'README.md'), 'utf8')),
-  'README references internal files');
+for (const file of ['README.md', 'README.zh-CN.md']) {
+  assert(!/(?:docs\/|\.agents\/|AGENTS\.md)/.test(readFileSync(join(root, file), 'utf8')),
+    `${file} references internal files`);
+}
 
 const npm = process.env.npm_execpath;
 assert(npm, 'Run this script with npm run pack:release');

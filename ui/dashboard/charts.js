@@ -15,17 +15,51 @@ function svgElement(tag, attributes) {
   return node
 }
 
-function chartPath(values, max, width, height, inset = 2) {
-  let started = false
-  return values.map((value, index) => {
-    if (!Number.isFinite(value)) { started = false; return '' }
+function curvePath(points) {
+  const format = value => value.toFixed(2)
+  const [firstX, firstY] = points[0]
+  let path = `M${format(firstX)} ${format(firstY)}`
+  if (points.length === 1) return path + 'h0.1'
+  // Monotone cubic interpolation follows Magpie's ledCurve and preserves each interval's extrema.
+  const slopes = points.slice(1).map(([x, y], index) => (y - points[index][1]) / (x - points[index][0]))
+  const tangents = [0]
+  for (let index = 1; index < slopes.length; index++) {
+    const left = slopes[index - 1], right = slopes[index]
+    const limit = Math.min(Math.abs(left), Math.abs(right), Math.abs(left + right) / 4)
+    tangents.push(left * right <= 0 ? 0 : (Math.sign(left) + Math.sign(right)) * limit)
+  }
+  tangents[0] = slopes.length === 1 ? slopes[0] : (3 * slopes[0] - tangents[1]) / 2
+  tangents.push(slopes.length === 1 ? slopes[0] : (3 * slopes.at(-1) - tangents.at(-1)) / 2)
+  for (let index = 0; index < slopes.length; index++) {
+    const [x, y] = points[index], [nextX, nextY] = points[index + 1]
+    const dx = (nextX - x) / 3
+    path += `C${format(x + dx)} ${format(y + dx * tangents[index])} ${format(nextX - dx)} ${format(nextY - dx * tangents[index + 1])} ${format(nextX)} ${format(nextY)}`
+  }
+  return path
+}
+
+function chartPath(values, max, width, height, inset = 2, mode = 'line') {
+  let path = '', run = []
+  function finishRun() {
+    if (!run.length) return
+    if (mode === 'line') {
+      path += run.map(([x, y], index) => `${index ? 'L' : 'M'}${x.toFixed(2)} ${y.toFixed(2)}`).join('')
+      if (run.length === 1) path += 'h0.1'
+    } else if (mode === 'curve') path += curvePath(run)
+    else if (run.length > 1) {
+      const baseline = (height - inset).toFixed(2)
+      path += `${curvePath(run)}L${run.at(-1)[0].toFixed(2)} ${baseline}L${run[0][0].toFixed(2)} ${baseline}Z`
+    }
+    run = []
+  }
+  values.forEach((value, index) => {
+    if (!Number.isFinite(value)) { finishRun(); return }
     const x = values.length === 1 ? width / 2 : index * width / (values.length - 1)
     const y = height - inset - value / (max || 1) * (height - 2 * inset)
-    const part = `${started ? 'L' : 'M'}${x.toFixed(2)} ${y.toFixed(2)}`
-    started = true
-    // A single measured point also needs a visible mark.
-    return part + (!Number.isFinite(values[index - 1]) && !Number.isFinite(values[index + 1]) ? 'h0.1' : '')
-  }).join('')
+    run.push([x, y])
+  })
+  finishRun()
+  return path
 }
 
 function sparkline(values, label) {
@@ -70,10 +104,18 @@ function renderTrend(id, { points, grain, label, value, format, detail, chart = 
   graph.setAttribute('aria-hidden', 'true')
   if (chart === 'line') {
     const svg = svgElement('svg', { viewBox: '0 0 1000 160', preserveAspectRatio: 'none' })
-    for (const item of series) svg.append(svgElement('path', {
-      class: 'trend-line', stroke: item.color, d: chartPath(item.values, max, 1000, 160, 3),
+    const lines = additive ? series.filter(item => item.values.some(value => value > 0)).reverse() : series
+    if (additive) {
+      for (const item of lines) svg.append(svgElement('path', {
+        class: 'trend-band', fill: item.color, d: chartPath(item.values, max, 1000, 160, 3, 'area'),
+      }))
+    }
+    if (!additive || !lines.length) svg.append(svgElement('path', {
+      class: `trend-line${lines.length ? ' total-line' : ''}`, stroke: 'var(--accent)', d: chartPath(values, max, 1000, 160, 3, 'curve'),
     }))
-    svg.append(svgElement('path', { class: `trend-line${series.length ? ' total-line' : ''}`, stroke: 'var(--accent)', d: chartPath(values, max, 1000, 160, 3) }))
+    for (const item of lines) svg.append(svgElement('path', {
+      class: 'trend-line', stroke: item.color, d: chartPath(item.values, max, 1000, 160, 3, 'curve'),
+    }))
     graph.append(svg)
   } else {
     graph.classList.add('trend-bars')

@@ -25,3 +25,8 @@ export const contributions = sqliteTable('contributions', {
   index('by_bucket').on(table.bucketKey),
   index('by_session').on(table.sessionKey),
 ])
+
+export const sessionTitles = sqliteTable('session_titles', {
+  sessionKey: text('session_key').primaryKey(),
+  title: text('title').notNull(),
+})

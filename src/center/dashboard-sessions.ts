@@ -4,10 +4,12 @@ import { addWeekHour, publicTotals, usageSelection, weekHours,
 import type { CenterLedger, SourceStatus } from './ledger.ts'
 import type { Bucket, Range } from './time.ts'
 
-type Session = Position & { agent: string; firstHour: number; models: string; totals: string }
+type Session = Position & { agent: string; firstHour: number; models: string; totals: string; title: string | null }
 const metrics = metricKeys.map(key => `COALESCE(SUM(json_extract(totals, '$.${key}')), 0) AS ${key}`).join(', ')
 const sessionMetrics = sessionMetricKeys.map(key => `COALESCE(SUM(json_extract(u.session_totals, '$.${key}')), 0) AS ${key}`).join(', ')
-const sessionColumns = 'source_id AS sourceId, last_hour AS timeMs, session_key AS key, agent, first_hour AS firstHour, models, totals'
+const sessionColumns = `source_id AS sourceId, last_hour AS timeMs, session_key AS key, agent, first_hour AS firstHour, models, totals,
+  (SELECT title FROM session_titles AS titles WHERE titles.source_id = session_summaries.source_id
+    AND titles.generation = session_summaries.generation AND titles.session_key = session_summaries.session_key) AS title`
 const recentOrder = 'last_hour DESC, source_id DESC, session_key DESC'
 
 function sessionSelection(query: Query) {
@@ -31,8 +33,8 @@ export function readSessions(db: CenterLedger['db'] | undefined, query: Query, p
   `).all(...bindings, ...cursor, limit + 1) ?? []
 }
 
-export function describeSession({ sourceId, timeMs, firstHour, agent, models, totals }: Session, calendar: Calendar) {
-  return { sourceId, title: null, first: calendar.format(firstHour), last: calendar.format(timeMs), agent,
+export function describeSession({ sourceId, timeMs, firstHour, agent, models, totals, title }: Session, calendar: Calendar) {
+  return { sourceId, title, first: calendar.format(firstHour), last: calendar.format(timeMs), agent,
     models: JSON.parse(models) as string[], totals: publicTotals(JSON.parse(totals) as Totals) }
 }
 

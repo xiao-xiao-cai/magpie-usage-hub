@@ -135,6 +135,83 @@ test('projects reported metrics and keeps native identifiers out of summaries', 
   }
 })
 
+test('publishes and updates native titles independently of usage and clears them after consent revocation', async () => {
+  const ledger = createCenterLedger(':memory:')
+  const aggregate = openAggregate(':memory:')
+  const title = { agent: 'codex', app: 'orca', id: 'fixture-private-identifier', title: 'Synthetic session title' }
+  const dashboard = createDashboard(ledger, 'Asia/Shanghai')
+  const request = async () => (await dashboard(new URL('http://127.0.0.1/api/usage/sessions?period=all&summary=1'), new AbortController().signal)).json()
+  try {
+    let checkpoint = ledger.checkpoint('local')
+    aggregate.reconcile(checkpoint)
+    const page = aggregate.prepare(checkpoint, { rows: [{ ...nativeRow(1, 'a'), client: 'orca' }], deleted: [], next_cursor: 'live', has_more: false })
+    checkpoint = ledger.commit(page).checkpoint
+    aggregate.acknowledge(page)
+    expect((await request()).rows[0].title).toBeNull()
+    const empty = { rows: [], deleted: [], next_cursor: 'live', has_more: false }
+    const titles = aggregate.prepare(checkpoint, empty, null, undefined, [title, { ...title, id: 'unmatched-id' }])
+    expect(titles.upserts).toEqual([])
+    expect(titles.removals).toEqual([])
+    expect(titles.sessionTitles).toEqual([{ sessionKey: expect.stringMatching(/^[a-f0-9]{64}$/), title: title.title }])
+    expect(JSON.stringify(titles)).not.toContain(title.id)
+    const entry = titles.sessionTitles![0]
+    for (const invalid of [{ ...entry, title: 'bad\nline' }, { ...entry, title: 'x'.repeat(162) }, { ...entry, sessionKey: 'raw-id' }, { ...entry, id: 'private' }]) {
+      expect(() => readPageSubmission({ ...titles, sessionTitles: [invalid] })).toThrow('invalid_page_row')
+    }
+    expect(() => readPageSubmission({ ...titles, sessionTitles: [entry, entry] })).toThrow('invalid_page_row')
+    const receipt = ledger.commit(titles)
+    expect(ledger.commit(titles)).toEqual(receipt)
+    checkpoint = receipt.checkpoint
+    expect(aggregate.reconcile(checkpoint)).toEqual({})
+    const named = await request()
+    expect(named.rows[0]).toMatchObject({ title: title.title, agent: 'codex', totals: { calls: 1 } })
+    expect(named.rows[0]).not.toHaveProperty('sessionKey')
+    expect(named.summary.top.tokens[0].title).toBe(title.title)
+    expect(named.summary.top.cost[0].title).toBe(title.title)
+    const rename = aggregate.prepare(checkpoint, empty, null, undefined, [{ ...title, title: 'Renamed title' }])
+    checkpoint = ledger.commit(rename).checkpoint
+    aggregate.acknowledge(rename)
+    expect((await request()).rows[0].title).toBe('Renamed title')
+    const revoked = aggregate.prepare(checkpoint, empty, null, undefined, null)
+    expect(revoked.sessionTitles).toBeNull()
+    checkpoint = ledger.commit(revoked).checkpoint
+    aggregate.acknowledge(revoked)
+    expect((await request()).rows[0]).toMatchObject({ title: null, totals: { calls: 1 } })
+  } finally { aggregate.close(); ledger.db.close() }
+})
+
+test('sends large title lists in successive bounded pages and removes titles missing from the native list', () => {
+  const ledger = createCenterLedger(':memory:')
+  const aggregate = openAggregate(':memory:')
+  try {
+    let checkpoint = ledger.checkpoint('local')
+    aggregate.reconcile(checkpoint)
+    const titles = Array.from({ length: 501 }, (_, i) => ({ agent: 'codex', id: `fixture-session-${i}`, title: `Session ${i}` }))
+    const rows = titles.map(({ id }, i) => ({ ...nativeRow(i + 1, 'a'), id: `u_${i.toString(16).padStart(20, '0')}`,
+      original_ids: { session_id: id } }))
+    for (let i = 0; i < rows.length; i += 100) {
+      const page = aggregate.prepare(checkpoint, { rows: rows.slice(i, i + 100), deleted: [], next_cursor: `part-${i}`,
+        has_more: i + 100 < rows.length }, null, undefined, titles)
+      checkpoint = ledger.commit(page).checkpoint
+      aggregate.acknowledge(page)
+      if (page.hasMore) expect(page.sessionTitles).toBeUndefined()
+      else expect(page.sessionTitles).toHaveLength(500)
+    }
+    const empty = { rows: [], deleted: [], next_cursor: checkpoint.cursor, has_more: false }
+    const remaining = aggregate.prepare(checkpoint, empty, null, undefined, titles)
+    expect(remaining.sessionTitles).toHaveLength(1)
+    checkpoint = ledger.commit(remaining).checkpoint
+    aggregate.acknowledge(remaining)
+    expect(ledger.db.query('SELECT count(*) AS count FROM session_titles').get()).toEqual({ count: 501 })
+    const removed = aggregate.prepare(checkpoint, empty, null, undefined, titles.slice(1))
+    expect(removed.sessionTitles).toEqual([{ sessionKey: expect.stringMatching(/^[a-f0-9]{64}$/), title: null }])
+    checkpoint = ledger.commit(removed).checkpoint
+    aggregate.acknowledge(removed)
+    expect(ledger.db.query('SELECT count(*) AS count FROM session_titles').get()).toEqual({ count: 500 })
+    expect(ledger.db.query('SELECT count(*) AS count FROM session_summaries').get()).toEqual({ count: 501 })
+  } finally { aggregate.close(); ledger.db.close() }
+})
+
 test('plots a session across its actual usage hours and removes corrected session attribution', async () => {
   const ledger = createCenterLedger(':memory:')
   const aggregate = openAggregate(':memory:')
@@ -305,7 +382,7 @@ test('preserves incompatible local aggregate files and versions a fresh calculat
     openAggregate(path).close()
     const fresh = new Database(path)
     expect(fresh.query('PRAGMA user_version').get()).toEqual({ user_version: aggregateVersion })
-    expect(fresh.query('SELECT count(*) AS count FROM __drizzle_migrations').get()).toEqual({ count: 1 })
+    expect(fresh.query('SELECT count(*) AS count FROM __drizzle_migrations').get()).toEqual({ count: 2 })
     fresh.exec("UPDATE __drizzle_migrations SET hash = 'unexpected'")
     fresh.close()
     await refuses(path, 'aggregate_version_unsupported')

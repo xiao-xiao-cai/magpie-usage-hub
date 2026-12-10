@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-locale-pending>
+<html lang="en" hidden data-locale-pending>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -15,7 +15,7 @@
   <script defer src="entry.js"></script>
 </head>
 <body><main class="workspace config-workspace" aria-label="Magpie Usage Hub">
-  <p id="loading-message" class="feedback" role="status" data-t="Loading plugin settings…">Loading plugin settings…</p>
+  <p id="loading-message" class="feedback" role="status" hidden data-t="Loading plugin settings…">Loading plugin settings…</p>
   <a class="quiet" href="settings.html" id="settings-link" hidden data-t="Hub settings">Hub settings</a>
   <section id="role-panel" class="role-selection" hidden aria-labelledby="role-title">
     <form id="role-form" class="role-card">
@@ -55,10 +55,10 @@
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
         </button>
       </header>
-      <div class="panel config-card">
+      <div id="source-report-card" class="panel config-card" hidden>
         <dl class="config-rows">
           <div class="config-row"><dt data-t="Receiving hub">Receiving hub</dt><dd><code id="source-report-address">—</code></dd></div>
-          <div class="config-row"><dt data-t="Current status">Current status</dt><dd><span id="source-report-state" class="status-text" role="status" data-t="Loading…">Loading…</span></dd></div>
+          <div class="config-row"><dt data-t="Current status">Current status</dt><dd><span id="source-report-state" class="status-text" role="status"></span></dd></div>
           <div class="config-row"><dt data-t="Last checked">Last checked</dt><dd id="source-report-attempt">—</dd></div>
           <div class="config-row"><dt data-t="Last caught up">Last caught up</dt><dd id="source-report-synced">—</dd></div>
         </dl>

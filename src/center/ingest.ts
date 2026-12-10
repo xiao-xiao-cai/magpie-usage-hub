@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { ingestPaths, isReportingIssue, pageBodyLimit, ProtocolFailure, readPageSubmission, readRecoveryReport,
   readReportingProtocolRange, readSelectedReportingProtocol, reportingProtocol, reportingProtocolHeaders,
-  selectReportingProtocol, type ReportingIssue } from '../sync/protocol.ts'
+  selectReportingProtocol, sessionTitleProtocol, type ReportingIssue } from '../sync/protocol.ts'
 import { failure, jsonReply, readJsonBody } from './http.ts'
 import { CenterFailure, type CenterLedger } from './ledger.ts'
 
@@ -54,6 +54,7 @@ export function createIngest(
         }
         versionHeaders.set(reportingProtocolHeaders.selected, String(version))
         onReportingIssue?.(sourceId, null)
+        return version
       } catch (error) {
         if (error instanceof ProtocolFailure && paused) throw new CenterFailure(403, 'source_paused')
         if (error instanceof ProtocolFailure && isReportingIssue(error.code)) {
@@ -84,7 +85,7 @@ export function createIngest(
       if (!ledger) throw new CenterFailure(401, 'report_key_invalid')
       const sourceId = ledger.authenticate(digest)
       if (ledger.checkpoint(sourceId).phase === 'paused') throw new CenterFailure(403, 'source_paused')
-      negotiate(sourceId)
+      const version = negotiate(sourceId)
       const active = inFlight.get(sourceId) ?? 0
       if (pending >= maxConcurrentSubmissions || active >= maxConcurrentPerSource) {
         return reply(failure(429, 'ingest_rate_limited'))
@@ -95,9 +96,10 @@ export function createIngest(
         const page = pathname === pagesPath
         const body = await readJsonBody(request, page ? pageBodyLimit : recoveryBytes)
         if (body instanceof Response) return reply(body)
-        return reply(jsonReply(page
-          ? ledger.commit(readPageSubmission(body.value), digest)
-          : ledger.recover(readRecoveryReport(body.value), digest)))
+        if (!page) return reply(jsonReply(ledger.recover(readRecoveryReport(body.value), digest)))
+        const submission = readPageSubmission(body.value)
+        if (submission.sessionTitles !== undefined && version < sessionTitleProtocol) throw new ProtocolFailure('invalid_page')
+        return reply(jsonReply(ledger.commit(submission, digest)))
       } finally {
         pending -= 1
         const remaining = (inFlight.get(sourceId) ?? 1) - 1

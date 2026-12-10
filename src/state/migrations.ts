@@ -4,7 +4,7 @@ import { drizzle } from 'drizzle-orm/bun-sqlite'
 import { migrate } from 'drizzle-orm/bun-sqlite/migrator'
 import { readMigrationFiles, type MigrationMeta } from 'drizzle-orm/migrator'
 
-function migrateStore(db: Database, store: 'center' | 'aggregate', baselineVersion: number) {
+function migrateStore(db: Database, store: 'center' | 'aggregate', baselineVersion: number, verifyOnly = false) {
   const config = { migrationsFolder: fileURLToPath(new URL(`./migrations/${store}`, import.meta.url)) }
   let migrations: MigrationMeta[]
   try {
@@ -42,6 +42,7 @@ function migrateStore(db: Database, store: 'center' | 'aggregate', baselineVersi
     || (!history.length && existingTables.get())) {
     throw new Error(versionError)
   }
+  if (verifyOnly) return
 
   // Drizzle 0.45.4 leaves its uncached prepared statements open, delaying ordinary Bun database closure.
   const statements: ReturnType<Database['prepare']>[] = []
@@ -65,8 +66,8 @@ function migrateStore(db: Database, store: 'center' | 'aggregate', baselineVersi
   }
 }
 
-export function migrateCenter(db: Database): void {
-  migrateStore(db, 'center', 8)
+export function migrateCenter(db: Database, verifyOnly = false): void {
+  migrateStore(db, 'center', 8, verifyOnly)
 }
 
 export function migrateAggregate(db: Database): void {

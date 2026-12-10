@@ -34,10 +34,11 @@ test('center baseline preserves the ledger tables, constraints and indexes', () 
   try {
     db.exec('PRAGMA foreign_keys = ON')
     verifyStatementCleanup(db, () => migrateCenter(db))
-    expect(db.query('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+    expect(db.query('PRAGMA user_version').get()).toEqual({ user_version: 9 })
     expect(tables(db)).toEqual([
       { name: 'center_meta', strict: 1, wr: 0 },
       { name: 'session_summaries', strict: 1, wr: 1 },
+      { name: 'session_titles', strict: 1, wr: 1 },
       { name: 'sources', strict: 1, wr: 0 },
       { name: 'usage_buckets', strict: 1, wr: 1 },
     ])
@@ -62,7 +63,7 @@ test('center baseline preserves the ledger tables, constraints and indexes', () 
       { name: 'source_id', desc: 0 }, { name: 'generation', desc: 0 }, { name: 'last_hour', desc: 1 },
     ])
     const applied = history(db)
-    expect(applied).toHaveLength(1)
+    expect(applied).toHaveLength(2)
     migrateCenter(db)
     expect(history(db)).toEqual(applied)
     expect(db.query('SELECT id FROM center_meta').get()).toEqual({ id: 'center' })
@@ -74,11 +75,12 @@ test('aggregate baseline preserves the progress, secret and contribution schema'
   const db = new Database(':memory:')
   try {
     verifyStatementCleanup(db, () => migrateAggregate(db))
-    expect(db.query('PRAGMA user_version').get()).toEqual({ user_version: 2 })
+    expect(db.query('PRAGMA user_version').get()).toEqual({ user_version: 3 })
     expect(tables(db)).toEqual([
       { name: 'contributions', strict: 1, wr: 1 },
       { name: 'progress', strict: 1, wr: 0 },
       { name: 'secret', strict: 1, wr: 0 },
+      { name: 'session_titles', strict: 1, wr: 1 },
     ])
     db.run("INSERT INTO progress VALUES (1, 'center', 1, 'cursor', 'Asia/Shanghai', NULL)")
     db.run("INSERT INTO secret VALUES (1, 'synthetic')")
@@ -88,7 +90,7 @@ test('aggregate baseline preserves the progress, secret and contribution schema'
     expect(db.query("SELECT name FROM pragma_index_info('by_bucket')").all()).toEqual([{ name: 'bucket_key' }])
     expect(db.query("SELECT name FROM pragma_index_info('by_session')").all()).toEqual([{ name: 'session_key' }])
     const applied = history(db)
-    expect(applied).toHaveLength(1)
+    expect(applied).toHaveLength(2)
     migrateAggregate(db)
     expect(history(db)).toEqual(applied)
     expect(db.query('SELECT value FROM secret').get()).toEqual({ value: 'synthetic' })
@@ -98,8 +100,8 @@ test('aggregate baseline preserves the progress, secret and contribution schema'
 })
 
 for (const { store, migrate, version, versionError, table } of [
-  { store: 'center', migrate: migrateCenter, version: 8, versionError: 'ledger_version_unsupported', table: 'center_meta' },
-  { store: 'aggregate', migrate: migrateAggregate, version: 2, versionError: 'aggregate_version_unsupported', table: 'secret' },
+  { store: 'center', migrate: migrateCenter, version: 9, versionError: 'ledger_version_unsupported', table: 'center_meta' },
+  { store: 'aggregate', migrate: migrateAggregate, version: 3, versionError: 'aggregate_version_unsupported', table: 'secret' },
 ] as const) {
   test(`${store} rejects a pre-baseline database without changing it`, () => {
     const db = new Database(':memory:')
@@ -183,14 +185,21 @@ for (const { store, migrate, version, versionError, table } of [
       expect(db.query('SELECT name FROM sqlite_schema').all()).toEqual([])
 
       await cp(join(stateSource, 'migrations'), join(directory, 'migrations'), { recursive: true })
-      migrateCopy(db)
-      if (store === 'center') db.run("INSERT INTO center_meta VALUES (1, 'preserved', 'revision', 'Asia/Shanghai')")
-      else db.run("INSERT INTO secret VALUES (1, 'preserved')")
       const migrationFolder = join(directory, 'migrations', store)
       const journalPath = join(migrationFolder, 'meta', '_journal.json')
       const journal = JSON.parse(await readFile(journalPath, 'utf8'))
+      await writeFile(journalPath, JSON.stringify({ ...journal, entries: journal.entries.slice(0, 1) }))
+      migrateCopy(db)
+      expect(db.query('PRAGMA user_version').get()).toEqual({ user_version: version - 1 })
+      if (store === 'center') db.run("INSERT INTO center_meta VALUES (1, 'preserved', 'revision', 'Asia/Shanghai')")
+      else db.run("INSERT INTO secret VALUES (1, 'preserved')")
+      await writeFile(journalPath, JSON.stringify(journal))
+      migrateCopy(db)
+      expect(db.query('PRAGMA user_version').get()).toEqual({ user_version: version })
+      expect(history(db)).toHaveLength(2)
+      expect(db.query(`SELECT COUNT(*) AS count FROM ${table}`).get()).toEqual({ count: 1 })
       const previous = journal.entries.at(-1)
-      const tag = '0001_increment'
+      const tag = '0002_increment'
       journal.entries.push({ ...previous, idx: previous.idx + 1, when: previous.when + 1, tag })
       await writeFile(journalPath, JSON.stringify(journal))
       const before = db.serialize()
@@ -211,7 +220,7 @@ for (const { store, migrate, version, versionError, table } of [
       migrateCopy(db)
       expect(db.query('PRAGMA user_version').get()).toEqual({ user_version: version + 1 })
       expect(db.query(`SELECT note FROM ${table}`).get()).toEqual({ note: 'added' })
-      expect(history(db)).toHaveLength(2)
+      expect(history(db)).toHaveLength(3)
       if (store === 'center') expect(db.query('SELECT id FROM center_meta').get()).toEqual({ id: 'preserved' })
       else expect(db.query('SELECT value FROM secret').get()).toEqual({ value: 'preserved' })
       const upgraded = db.serialize()

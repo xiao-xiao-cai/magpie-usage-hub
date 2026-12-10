@@ -5,9 +5,10 @@ import { logRuntime } from '../host.ts'
 import { StateError } from '../state/errors.ts'
 import { AggregateFailure, SummaryPageTooLarge, type AggregateStore } from './aggregate.ts'
 import { isReportingIssue, ReportingFailure, readCursorFailure, type Checkpoint, type PageReceipt, type PageSubmission, type RecoveryReason, type RecoveryReport } from './protocol.ts'
-import { collectSessionActivity, readSessionActivity, type SessionActivitySnapshot } from './session-activity.ts'
+import { collectSessionActivity, collectSessionTitles, readSessionActivity, type SessionActivitySnapshot } from './session-activity.ts'
 
 export type ReportingTarget = {
+  readonly supportsSessionTitles?: boolean
   checkpoint(): Checkpoint | Promise<Checkpoint>
   commit(page: PageSubmission): PageReceipt | Promise<PageReceipt>
   recover(report: RecoveryReport): Checkpoint | Promise<Checkpoint>
@@ -67,7 +68,8 @@ export async function synchronizeRound(
             } catch { activity = null }
           }
           signal?.throwIfAborted()
-          page = aggregate.prepare(checkpoint, payload, runtime, activity)
+          const titles = complete && target.supportsSessionTitles !== false ? collectSessionTitles(signal) : undefined
+          page = aggregate.prepare(checkpoint, payload, runtime, activity, titles)
         } catch (error) {
           if (!(error instanceof SummaryPageTooLarge) || limit === 1) throw error
         }
