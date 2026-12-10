@@ -451,6 +451,7 @@ async function loadPage(snapshot, index, reset = false) {
 }
 
 async function refresh(sourceUnavailable = false) {
+  if (!host.connected) return
   cancelReads()
   const selection = { ...state }
   const view = selection.view
@@ -579,12 +580,14 @@ function resumeRefresh() {
   if (Date.now() - lastRefreshStarted >= 1000 || !currentSnapshot()) void refresh()
 }
 function visibilityChanged() {
+  if (!host.connected) return
   if (host.visible && !document.hidden) { void refresh(); return }
   closePopups()
   cancelReads()
   byId('results').setAttribute('aria-busy', 'false')
 }
 window.addEventListener('focus', resumeRefresh)
+window.addEventListener('usage-host-ready', () => void refresh())
 window.addEventListener('usage-host-visibility', visibilityChanged)
 document.addEventListener('visibilitychange', visibilityChanged)
 window.addEventListener('usage-display-change', () => {

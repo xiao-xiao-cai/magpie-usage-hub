@@ -86,7 +86,7 @@
     if (message.event === 'visibility') {
       receivedVisibility = true
       setVisible(message.data?.visible)
-      if (dashboard && message.data?.visible === true) void readUsageDisplay()
+      if (dashboard && host.connected && message.data?.visible === true) void readUsageDisplay()
     }
     const reply = pending.get(message.id)
     if (reply) { pending.delete(message.id); reply(message) }
@@ -96,11 +96,15 @@
     const raw = new URL(location.href).searchParams.get('back')
     return window.usageHubOptions.dashboardSearch(raw)
   }
-  const host = { backSearch, visible: true, usageDisplay: { chineseUnits: false, rate: 0 } }
+  const host = { backSearch, connected: false, visible: false, usageDisplay: { chineseUnits: false, rate: 0 } }
   if (document.getElementById('configuration-workspace') || document.body?.matches('[data-source-service], [data-center-setup-service]')) {
     let nextWriteAt = 0
-    host.getOptions = () => call('options.get')
+    host.getOptions = async () => {
+      if (!host.connected && !await host.ready) throw new Error('host_unavailable')
+      return call('options.get')
+    }
     host.setOptions = async options => {
+      if (!host.connected && !await host.ready) throw new Error('host_unavailable')
       const delay = Math.ceil(nextWriteAt - performance.now())
       if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay))
       try { return await call('options.set', { options }) }
@@ -108,11 +112,15 @@
     }
   }
   window.usageHubHost = host
-  void call('hello').then(theme => {
+  host.ready = call('hello').then(theme => {
+    if (typeof theme?.dark !== 'boolean') throw new Error('host_response_invalid')
     if (!receivedTheme) paint(theme)
     if (!receivedLanguage) window.usageHubLocale.fromHost(theme?.lang)
-    if (!receivedVisibility) setVisible(theme?.visible)
+    if (!receivedVisibility) setVisible(theme.visible !== false)
+    host.connected = true
     document.documentElement.hidden = false
     if (dashboard && theme?.visible !== false) void readUsageDisplay()
-  }).catch(() => {})
+    window.dispatchEvent(new Event('usage-host-ready'))
+    return true
+  }).catch(() => { window.usageHubLocale.showHostFailure(); return false })
 })()

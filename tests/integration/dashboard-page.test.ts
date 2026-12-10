@@ -12,11 +12,16 @@ const navigator = { language: 'zh-CN', languages: ['zh-CN'] }
 const diagnostics = read('ui/status.js')
 const options = read('page/options.js')
 const dashboardHtml = read('ui/dashboard/index.html')
-const scripts = Array.from(dashboardHtml.matchAll(/<script defer src="([^"]+)"/gu), ([, src]) => {
+const hostScript = read('ui/host.js')
+const scriptSources = Array.from(dashboardHtml.matchAll(/<script defer src="([^"]+)"/gu), ([, src]) => {
   if (!src.startsWith('../')) return read(`ui/dashboard/${src}`)
   const name = src.slice(3)
   return read(`${['host.js', 'segmented.js'].includes(name) ? 'ui' : 'page'}/${name}`)
-}).join('\n;')
+})
+const scripts = scriptSources.join('\n;')
+const connectedScripts = scriptSources.map(script => script === hostScript
+  ? 'window.usageHubHost = { connected: true, visible: true, usageDisplay: { chineseUnits: false, rate: 0 } }'
+  : script).join('\n;')
 const queryToken = 'e'.repeat(64)
 const observedAt = '2026-11-27T10:00:00.000Z'
 const range = { from: '2026-11-27T00:00:00.000Z', to: '2026-11-27T02:00:00.000Z', timeZone: 'Asia/Shanghai' }
@@ -314,7 +319,7 @@ function dashboardHarness(search = '', settings: { embedded?: boolean; preferenc
   let historyIndex = 0
   function navigate(search: string) { location.search = search; location.href = `${origin}/dashboard/${search}` }
   const lang = settings.lang ?? 'en-US'
-  runInNewContext(scripts, { window, document, navigator: { language: lang, languages: [lang] }, AbortController, AbortSignal, URL, URLSearchParams,
+  runInNewContext(settings.embedded ? scripts : connectedScripts, { window, document, navigator: { language: lang, languages: [lang] }, AbortController, AbortSignal, URL, URLSearchParams,
     Event, Date: Clock, performance: { now: () => elapsed }, Intl, location, matchMedia, ResizeObserver: Observer, MutationObserver: Observer,
     getComputedStyle: (node: Control) => node.style,
     history: {
@@ -1281,6 +1286,7 @@ describe('dashboard page', () => {
   test('formats native count and price boundaries while host unit and currency changes keep the cursor page', async () => {
     const ui = dashboardHarness('?view=sessions&sourceId=local', { embedded: true, lang: 'zh-CN' })
     expect(ui.document.documentElement.hidden).toBe(true)
+    expect(ui.requests).toHaveLength(0)
     ui.bridge({ id: ui.messages[0].id, result: { dark: true, lang: 'zh-TW', visible: true } })
     await Bun.sleep(0)
     expect(ui.document.documentElement.hidden).toBe(false)
@@ -1305,6 +1311,16 @@ describe('dashboard page', () => {
     expect(part(rendered()[0], '.stat-fee').textContent).toBe('¥0.00024')
     expect(ui.control('source').value).toBe('local')
     expect(ui.requests).toHaveLength(2)
+  })
+
+  test('shows a host failure notice without starting dashboard reads when the bridge times out', async () => {
+    const ui = dashboardHarness('', { embedded: true, lang: 'zh-CN' })
+    expect(ui.requests).toHaveLength(0)
+    await ui.advance(10_000)
+    expect(ui.document.documentElement.getAttribute('data-host-failed')).toBe('')
+    expect(ui.document.documentElement.hidden).toBe(false)
+    expect(ui.document.body.querySelector('.host-failure')?.textContent).toBe('宿主尚未响应，请重新打开插件页。')
+    expect(ui.requests).toHaveLength(0)
   })
 
   test('keeps the latest independent currency and unit reads through out-of-order host replies', async () => {

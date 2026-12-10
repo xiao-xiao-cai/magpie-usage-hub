@@ -319,9 +319,6 @@ export function serveDiagnostics(
       const entryView = url.searchParams.get('view') ?? (source && !url.search ? 'source' : null)
       const pageDocument = path === '/' || (!source && path === '/configuration/') || (dashboard && path === '/dashboard/')
       if (pageDocument) {
-        if (request.headers.get('sec-fetch-dest') !== 'iframe') {
-          return new Response('Open Magpie Usage Hub in Magpie.', { status: 403, headers })
-        }
         headers.delete('Access-Control-Allow-Origin')
         headers.set('Content-Type', 'text/html; charset=utf-8')
         headers.set('Content-Security-Policy', `${headers.get('Content-Security-Policy')}; frame-ancestors 'self'`)

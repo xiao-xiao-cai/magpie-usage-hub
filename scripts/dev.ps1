@@ -146,6 +146,7 @@ function Wait-DevHost($profile, $process) {
         if ($profile.Web -in $owned.LocalPort -and $profile.Gateway -in $owned.LocalPort -and $service) {
             $worker = Get-CimInstance Win32_Process -Filter "ProcessId = $($service.OwningProcess)"
             if ($worker.ParentProcessId -eq $process.Id) {
+                if ($worker.ExecutablePath -ne $magpieBun) { throw "Unexpected Bun executable for $($profile.Role)." }
                 try {
                     $status = Invoke-RestMethod "http://127.0.0.1:$($profile.Service)/api/status" -TimeoutSec 2 -NoProxy
                     if ($status.schema -eq 'magpie-usage-hub/status-v1') { return }
@@ -172,17 +173,21 @@ if ($Action -eq 'start') {
         (Test-Path -LiteralPath (Join-Path $install '.portable'))) {
         throw 'An installed Windows Magpie is required for isolated development.'
     }
+    $bunPin = Select-String -LiteralPath (Join-Path $repo 'mise.toml') -Pattern '^\s*bun\s*=\s*"(\d+\.\d+\.\d+)"\s*$' | Select-Object -First 1
+    if (!$bunPin) { throw 'Bun version is not pinned in mise.toml.' }
+    $expectedBunVersion = $bunPin.Matches[0].Groups[1].Value
     $magpieBun = $env:MAGPIE_BUN
     if (!$magpieBun) {
-        $homePath = [Environment]::GetFolderPath('UserProfile')
-        $configPath = if ($env:XDG_CONFIG_HOME) { $env:XDG_CONFIG_HOME } else { Join-Path $homePath '.config' }
-        $cachePath = if ($env:XDG_CACHE_HOME) { $env:XDG_CACHE_HOME } else { Join-Path $homePath '.cache' }
-        $runtimePaths = @((Join-Path $configPath 'magpie/runtimes/bun'), (Join-Path $cachePath 'magpie/bun'))
-        $magpieBun = Get-ChildItem -LiteralPath $runtimePaths -Directory -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -match '^\d+\.\d+\.\d+$' -and (Test-Path -LiteralPath (Join-Path $_.FullName 'magpie-bun.exe')) } |
-            Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1 |
-            ForEach-Object { Join-Path $_.FullName 'magpie-bun.exe' }
+        Push-Location -LiteralPath $repo
+        try {
+            $magpieBun = (& mise which bun).Trim()
+            if ($LASTEXITCODE -ne 0) { throw 'Could not resolve the project Bun from mise.' }
+        } finally { Pop-Location }
     }
+    if (!$magpieBun -or !(Test-Path -LiteralPath $magpieBun -PathType Leaf)) { throw "Bun $expectedBunVersion is required. Set MAGPIE_BUN to the matching executable." }
+    $magpieBun = (Resolve-Path -LiteralPath $magpieBun).Path
+    $actualBunVersion = (& $magpieBun --version).Trim()
+    if ($LASTEXITCODE -ne 0 -or $actualBunVersion -ne $expectedBunVersion) { throw "Expected Bun $expectedBunVersion, got $actualBunVersion." }
     $pending = @($profiles | Where-Object { !(Get-DevHost $_) })
     $ports = @($pending | ForEach-Object { Get-DevPorts $_ })
     $occupied = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object LocalPort -In $ports)

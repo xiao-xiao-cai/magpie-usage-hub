@@ -8,6 +8,7 @@ const dashboard = new URL('../../ui/dashboard/', import.meta.url)
 const formatScript = readFileSync(new URL('format.js', dashboard), 'utf8')
 type Catalogs = Record<string, Record<string, string>> & { singular: Record<string, Record<string, string>> }
 type Locale = {
+  nativeReady: Promise<boolean>
   t(key: string, values?: Record<string, unknown>, count?: number): string
   text(node: Node, value: string | (() => string)): void
   fromHost(language: string): boolean
@@ -42,7 +43,9 @@ function harness(languages: string[], embedded: boolean, staticBridge = false) {
   input.setAttribute('data-t-placeholder', 'Paste the enrollment code from the hub')
   const feedback = new Node()
   const nodes = [label, input, feedback]
-  const document = Object.assign(new EventTarget(), { documentElement: root, querySelectorAll(selector: string) {
+  const notices: Node[] = []
+  const document = Object.assign(new EventTarget(), { documentElement: root, createElement: () => new Node(),
+    body: { append(node: Node) { notices.push(node); nodes.push(node) } }, querySelectorAll(selector: string) {
     const attribute = selector.slice(1, -1)
     return nodes.filter(node => attribute === 'data-t' ? node.dataset.t : node.attributes.has(attribute))
   } })
@@ -53,7 +56,7 @@ function harness(languages: string[], embedded: boolean, staticBridge = false) {
     clearTimeout(id: number) { timers.delete(id) },
   })
   document.dispatchEvent(new Event('DOMContentLoaded'))
-  return { root, label, input, feedback, locale: window.usageHubLocale, catalogs: window.usageHubMessages, format: window.usageHubFormat, hello,
+  return { root, label, input, feedback, notices, locale: window.usageHubLocale, catalogs: window.usageHubMessages, format: window.usageHubFormat, hello,
     theme(lang: string) { notify?.({ lang }) },
     timeout() { for (const callback of timers.values()) callback(); timers.clear() },
   }
@@ -77,22 +80,38 @@ test('waits for the host before showing text and updates a visible error without
 })
 
 test('keeps a newer native theme language when the static hello resolves late', async () => {
-  const { root, theme, hello } = harness(['en-US'], true, true)
+  const { root, theme, hello, locale } = harness(['en-US'], true, true)
   expect(root.hidden).toBe(true)
   theme('zh-TW')
   expect(root.hidden).toBe(true)
   hello.resolve({ lang: 'de' })
   await hello.promise
+  expect(await locale.nativeReady).toBe(true)
   expect(root.lang).toBe('zh-TW')
   expect(root.hidden).toBe(false)
 })
 
-test('static pages remain hidden outside the host even if locale initialization completes', async () => {
-  const { root, hello, timeout } = harness(['zh-CN'], false, true)
+test('static pages explain the unavailable access session outside the host', async () => {
+  const { root, hello, timeout, notices, locale } = harness(['zh-CN'], false, true)
   timeout()
   hello.resolve({ lang: 'zh' })
   await hello.promise
-  expect(root.hidden).toBe(true)
+  expect(root.getAttribute('data-host-failed')).toBe('')
+  expect(root.hidden).toBe(false)
+  expect(await locale.nativeReady).toBe(false)
+  expect(notices.map(notice => notice.textContent)).toEqual(['当前没有已授权的访问会话，请在 Magpie 中打开插件。'])
+})
+
+test('static pages retain the host timeout notice until reopened', async () => {
+  const { root, hello, timeout, notices, locale } = harness(['zh-CN'], true, true)
+  timeout()
+  expect(root.getAttribute('data-host-failed')).toBe('')
+  expect(notices.map(notice => notice.textContent)).toEqual(['宿主尚未响应，请重新打开插件页。'])
+  expect(await locale.nativeReady).toBe(false)
+  hello.resolve({ lang: 'zh' })
+  await hello.promise
+  expect(await locale.nativeReady).toBe(false)
+  expect(notices).toHaveLength(1)
 })
 
 test('uses browser language only for standalone or timeout and accepts a late host update', () => {

@@ -44,6 +44,7 @@
   }
 
   function show() {
+    if (!host.connected) return
     const next = route()
     if (next.view === current?.view && next.hash === current.hash && next.revision === current.revision) return
     const settings = panels.get('settings')
@@ -142,6 +143,7 @@
   }
 
   document.addEventListener('DOMContentLoaded', show)
+  window.addEventListener('usage-host-ready', show)
   window.addEventListener('hashchange', show)
   window.addEventListener('popstate', show)
   dashboard.addEventListener('click', async event => {
