@@ -43,6 +43,10 @@
   let read = 0
   let previewRead = 0
   let previewTimer
+  let statusFeedback
+  let previewFeedback
+  let statusReading = false
+  let settingsReading = false
   let statusExpired = false
   let warningPending = false
   let sessionBusy = true
@@ -57,6 +61,7 @@
     }
     input.readOnly = warningPending || savePending
     refresh.disabled = sessionBusy || warningPending
+    refresh.classList.toggle('reading', statusReading || settingsReading)
   }
 
   function text(id, value) {
@@ -130,9 +135,24 @@
   async function showStatus(waitingForAdoption = false) {
     if (!servicePage || sourcePanel.hidden || options.roleOf(saved) !== 'source') return
     const current = ++read
+    statusFeedback?.abort()
+    const controller = new AbortController()
+    statusFeedback = controller
+    const card = element('source-report-card')
+    const first = card.hidden
+    const finishLoading = options.deferLoading(controller.signal, () => {
+      statusReading = true
+      updateControls()
+      if (first) {
+        card.hidden = false
+        report(() => t('Loading…'), 'pending')
+      }
+    })
     try {
       const status = await sourceRequest('source-status', 3500)
+      await finishLoading(first)
       if (current !== read || sourcePanel.hidden) return
+      card.hidden = false
       statusExpired = false
       text('source-report-address', status.centerAddress ?? '—')
       text('source-report-attempt', () => displayTime(status.lastAttemptAt))
@@ -156,36 +176,64 @@
       if (current !== read || sourcePanel.hidden) return
       statusExpired = error.message === 'enrollment_session_expired'
       if (waitingForAdoption && !statusExpired) return
+      card.hidden = false
       report(() => t('Status unavailable'), 'error', statusExpired && input.value
         ? () => t('The page connection has expired. Keep the enrollment code and reopen the plugin page.')
         : element('source-report-address').textContent !== '—' ? () => t('Showing the last known address and times. Refresh the status.') : () => t('Refresh the status.'))
+    } finally {
+      void finishLoading()
+      if (current === read) {
+        statusFeedback = undefined
+        statusReading = false
+        updateControls()
+      }
     }
   }
 
   function previewAddress() {
     clearTimeout(previewTimer)
+    previewFeedback?.abort()
     const current = ++previewRead
     const code = input.value.trim()
-    element('source-preview').hidden = !code
-    text('source-preview-address', code ? () => t('Loading…') : '—')
+    const preview = element('source-preview')
+    preview.hidden = true
     if (!code) return
     previewTimer = setTimeout(async () => {
+      const controller = new AbortController()
+      previewFeedback = controller
+      const finishLoading = options.deferLoading(controller.signal, () => {
+        preview.hidden = false
+        text('source-preview-address', () => t('Loading…'))
+      })
       try {
         const { centerAddress } = await sourceRequest('source-enrollment/preview', 3500, code)
-        if (current === previewRead) text('source-preview-address', centerAddress)
+        await finishLoading(true)
+        if (current === previewRead) {
+          preview.hidden = false
+          text('source-preview-address', centerAddress)
+        }
       } catch (error) {
         if (current !== previewRead) return
+        preview.hidden = false
         text('source-preview-address', () => t(upgradeLabels.get(error.message) ?? (error.message === 'enrollment_invalid' ? 'Check the enrollment code' : 'Preview unavailable')))
-      }
+      } finally { void finishLoading() }
     }, 200)
   }
 
   const session = options.createSession({
-    get: () => servicePage ? window.usageHubHost.getOptions() : window.magpie.options.get(),
+    async get() {
+      if (servicePage) return window.usageHubHost.getOptions()
+      await window.magpie.ready
+      const href = options.pageServiceLink(window.magpie.service, location.href)
+      if (href) service = new URL(href)
+      return window.magpie.options.get()
+    },
     set: candidate => servicePage ? window.usageHubHost.setOptions(candidate) : window.magpie.options.set(candidate),
   }, state => {
     if (state.saved) saved = state.saved
     sessionBusy = state.writing || state.refreshing || Boolean(state.differences)
+    settingsReading = state.refreshing && state.slowReading
+    if (state.result === 'loading' && !saved) element('loading-message').hidden = !state.slowReading
     savePending = state.pending
     updateControls()
     const choosing = !rolePanel.hidden
@@ -249,7 +297,7 @@
     sourcePanel.hidden = !showSource
     element('cancel-role').hidden = !role
     text('source-role-link', () => t('Change device role'))
-    element('loading-message').hidden = choosing || showSource
+    element('loading-message').hidden = true
     if (choosing || showSource) {
       element(choosing ? 'role-title' : 'source-title').focus()
       if (showSource) {
@@ -267,7 +315,7 @@
       location.replace(target.href)
     }
     else {
-      text('loading-message', () => t('Open the usage overview in Magpie Web on the hub.'))
+      message('loading-message', () => t('Open the usage overview in Magpie Web on the hub.'))
       element('settings-link').hidden = false
     }
   }
@@ -388,12 +436,8 @@
         service = new URL('./', location.href)
         element('source-role-link').href = `${entryPage}?role=choose`
         element('cancel-role').href = entryPage
-      } else {
-        await window.magpie.ready
-        const href = options.pageServiceLink(window.magpie.service, location.href)
-        if (href) service = new URL(href)
       }
       await session.refresh()
-    } catch { text('loading-message', () => t('The host has not responded. Reopen the plugin page.')) }
+    } catch { message('loading-message', () => t('The host has not responded. Reopen the plugin page.')) }
   })()
 })()

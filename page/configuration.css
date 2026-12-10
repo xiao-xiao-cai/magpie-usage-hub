@@ -38,6 +38,10 @@
 .config-group + .config-group { margin-block-start: var(--section-gap); }
 .config-toolbar + .config-group { padding-block-start: 4px; }
 .config-group-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 26px; margin-block-end: 6px; padding-inline: 2px; }
+.config-guide-body { padding-inline: 2px; color: var(--fg-2); font-size: var(--text-control); overflow-wrap: anywhere; }
+.config-guide-body ol { padding-inline-start: 18px; margin: 0 0 8px; }
+.config-guide-body li + li { margin-block-start: 4px; }
+.config-guide-body > p:last-child { margin: 0; }
 .config-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 46%);
@@ -127,6 +131,8 @@
 .listener-controls button { flex: none; white-space: nowrap; }
 .config-advanced .config-row { padding: 8px 0 0; min-height: 0; }
 .center-save-actions { margin-block-start: 8px; }
+#device-role-group { margin-block-start: var(--section-gap); }
+#settings-runtime { margin: 0 auto 0 2px; font-size: var(--text-control); }
 @container (max-width: 520px) {
   .listener-controls { justify-content: flex-start; }
   .listener-controls input, .listener-controls button { min-height: 36px; }

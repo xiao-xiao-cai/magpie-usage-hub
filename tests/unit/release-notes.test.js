@@ -1,15 +1,23 @@
 import { expect, test } from 'bun:test';
 import { extractReleaseNotes } from '../../scripts/release-notes.mjs';
 
-const changelog = `# 版本更新记录
+const changelog = `# Changelog
 
-## 待发布
+## Unreleased
 
 - 待发布的改动。
 
 ## 1.2.0 - 2026-12-07
 
-### 改进
+### 🌐 English
+
+#### ✨ Improvements
+
+- Current release changes.
+
+### 🌐 简体中文
+
+#### ✨ 改进
 
 - 当前版本的改动。
 
@@ -19,7 +27,7 @@ const changelog = `# 版本更新记录
 `;
 
 test('extracts only the exact version section and preserves Markdown', () => {
-  const expected = '### 改进\n\n- 当前版本的改动。\n';
+  const expected = '### 🌐 English\n\n#### ✨ Improvements\n\n- Current release changes.\n\n### 🌐 简体中文\n\n#### ✨ 改进\n\n- 当前版本的改动。\n';
   expect(extractReleaseNotes(changelog, '1.2.0')).toBe(expected);
   expect(extractReleaseNotes(changelog.replaceAll('\n', '\r\n'), '1.2.0')).toBe(expected);
   expect(extractReleaseNotes(changelog, '1.1.0')).toBe('- 上一版本的改动。\n');

@@ -70,5 +70,10 @@ const contextPage = (() => {
     byId('context-cards').replaceChildren(...agents.map(agent => card(agent, data.buckets, data.grain)))
   }
 
-  return { render }
+  function renderLoading() {
+    byId('context-empty').hidden = true
+    byId('context-cards').replaceChildren(element('p', t('Reading context statistics…'), 'usage-note muted'))
+  }
+
+  return { render, renderLoading }
 })()

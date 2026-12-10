@@ -75,4 +75,4 @@ jobs:
           VERSION_TAG: ${{ github.ref_name }}
         run: |
           sha256sum --check SHA256SUMS
-          npm stage publish "./magpie-usage-hub-${VERSION_TAG#v}.tgz" --access public --tag preview
+          npm stage publish "./magpie-usage-hub-${VERSION_TAG#v}.tgz" --access public --tag latest

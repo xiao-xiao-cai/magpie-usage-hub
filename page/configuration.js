@@ -14,7 +14,7 @@
   setupBack.hidden = !setup
   if (setupService) setupBack.href = '../../index.html?role=choose'
   const usesPageService = config || setupService
-  const listenerFields = ['ingestHost', 'ingestPort', 'sourceAllowedCidrs', 'reportUrl']
+  const service = usesPageService ? new URL(config?.url('./') ?? './', location.href) : null
   const testButton = element('test-listener')
   const listenerResult = element('listener-result')
   const reportAddress = element('report-address')
@@ -24,13 +24,11 @@
   const testUrl = usesPageService && /^[0-9a-f]{64}$/u.test(adminToken ?? '')
     && (config?.url('api/center-listener/test') ?? new URL('api/center-listener/test', location.href).href)
   const changeRole = element('change-role')
-  if (config) {
-    changeRole.href = config.url('../../index.html?role=choose')
-    element('local-collection-link').hidden = false
-  }
-  changeRole.hidden = setup
-  element('center-setup-actions').hidden = !setup && !config
+  if (config) changeRole.href = config.url('../../index.html?role=choose')
   const form = element('settings-form')
+  const saveButton = element('save-settings')
+  const continueLink = element('continue-to-sources')
+  const leaveDialog = element('settings-leave-dialog')
   const retry = element('retry-save')
   const reload = element('reload-options')
   const rebase = element('rebase-options')
@@ -42,11 +40,15 @@
   let saved
   let snapshot
   let submitted
-  let queued
   let saving
   let toastTimer
   let nextWriteAt = 0
   let listenerProbe
+  let runtime
+  let statusRequest
+  let statusFailures = 0
+  let statusTimer
+  let leaving
 
   const failures = {
     read_failed: 'Could not read settings. Try again or reopen the plugin page.',
@@ -169,6 +171,7 @@
         inputs.ingestPort.value = String(port)
         renderAddress()
         message(() => t('You have unsaved changes.'))
+        updateActions()
       }
     } catch (error) {
       if (error instanceof options.FieldError) inputs[error.field].setAttribute('aria-invalid', 'true')
@@ -180,6 +183,77 @@
     return Object.entries(options.settingsView(saved)).some(([name, value]) => (values ? values[name] : inputValue(name)) !== value)
   }
 
+  function applied() {
+    return options.centerEnabled(saved) && runtime?.schema === 'magpie-usage-hub/status-v1'
+      && runtime.role === 'center' && runtime.ready === true && runtime.phase === 'ready'
+      && runtime.appliedRevision === saved.configRevision
+  }
+
+  function updateActions() {
+    const dirty = saved && hasDraft()
+    const busy = saving || snapshot?.writing || snapshot?.refreshing
+    const uncertain = snapshot?.pending || snapshot?.differences || snapshot?.result === 'read_failed'
+    const ready = !uncertain && applied()
+    const savedCenter = options.centerEnabled(saved) && options.revision(saved?.configRevision)
+    saveButton.disabled = !saved || Boolean(busy || uncertain) || !dirty && Boolean(savedCenter)
+    continueLink.hidden = !config || !ready || Boolean(dirty || busy)
+    element('settings-fields').disabled = !saved || Boolean(saving || snapshot?.pending)
+    const status = element('settings-runtime')
+    const showStatus = service && savedCenter && !uncertain && !dirty
+    const statusUnavailable = statusFailures >= 3 || runtime?.loadedRevision === saved?.configRevision && runtime?.phase === 'blocked'
+    localText(status, showStatus ? () => t(ready ? 'Settings applied' : statusUnavailable ? 'Status unavailable' : 'Waiting for settings to take effect') : '')
+    if (showStatus) status.setAttribute('data-tone', ready ? 'success' : statusUnavailable ? 'error' : 'pending')
+    else status.removeAttribute('data-tone')
+    element('receiver-status-row').hidden = !ready
+    const listener = element('settings-receiver-status')
+    const state = runtime?.receiverStatus
+    localText(listener, () => state === 'listening' ? t('Listening') : state === 'disabled' ? t('Disabled') : state === 'unavailable' ? t('The reporting listener is unavailable. Retrying the saved port.') : '—')
+    if (state === 'listening' || state === 'unavailable') listener.setAttribute('data-tone', state === 'listening' ? 'success' : 'error')
+    else listener.removeAttribute('data-tone')
+  }
+
+  async function checkAdoption() {
+    const revision = options.revision(saved?.configRevision)
+    if (!service || !options.centerEnabled(saved) || !revision || config && !config.isActive('settings')) return false
+    if (statusRequest?.revision === revision) return statusRequest.promise
+    const request = { revision }
+    statusRequest = request
+    request.promise = (async () => {
+      try {
+        const status = await options.serviceStatus(service)
+        if (statusRequest !== request || saved?.configRevision !== revision) return false
+        runtime = status
+        statusFailures = 0
+      } catch {
+        if (statusRequest !== request || saved?.configRevision !== revision) return false
+        runtime = undefined
+        statusFailures++
+      } finally {
+        if (statusRequest === request) statusRequest = undefined
+      }
+      updateActions()
+      if (applied() && setupService && !hasDraft() && !snapshot.pending && !snapshot.differences && !leaving) {
+        location.replace(new URL('configuration/#view=settings', service).href)
+      }
+      return applied()
+    })()
+    return request.promise
+  }
+
+  async function waitForAdoption() {
+    if (!service) return true
+    for (const delay of [0, 400, 800, 1600, 2400]) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay))
+      if (await checkAdoption()) return true
+    }
+    return false
+  }
+
+  function startStatus() {
+    if (!service) return
+    statusTimer ??= setInterval(() => { if (!document.hidden && window.usageHubHost.visible) void checkAdoption() }, 2000)
+  }
+
   function renderSettings(newSaved, baseline = options.settingsView(saved ?? {})) {
     const previous = listenerDraft()
     for (const [name, value] of Object.entries(options.settingsView(newSaved))) {
@@ -187,6 +261,10 @@
       if (inputs[name].value !== value) inputs[name].value = value
     }
     if (!saved && inputValue('reportUrl')) reportAdvanced.open = true
+    if (saved?.configRevision !== newSaved.configRevision) {
+      runtime = undefined
+      statusFailures = 0
+    }
     saved = newSaved
     renderAddress()
     if (previous.ingestHost !== inputValue('ingestHost') || !Object.is(previous.ingestPort, inputPort())) resetListenerResult()
@@ -223,6 +301,7 @@
       renderSettings(state.saved, submitted)
       submitted = undefined
     } else if (state.saved && state.saved !== saved) renderSettings(state.saved)
+    element('device-role-group').hidden = setup || !options.centerEnabled(saved)
     updateDiagnosticLink()
     const busy = writing || refreshing
     if (saved && setup && !setupService) {
@@ -234,9 +313,11 @@
     rebase.hidden = !differences
     rebase.disabled = busy
     const unsaved = saved && hasDraft()
-    retry.hidden = !(unsaved && (['write_failed', 'preflight_failed', 'rebased'].includes(result) || result === 'confirmed' && !queued))
+    retry.hidden = !(unsaved && ['write_failed', 'preflight_failed', 'rebased'].includes(result))
     element('settings-recovery').hidden = retry.hidden && reload.hidden && rebase.hidden
-    element('settings-fields').disabled = !saved || pending
+    element('settings-fields').hidden = !saved && refreshing
+    element('center-guide').hidden = element('settings-fields').hidden
+    element('settings-loading').hidden = !refreshing || !state.slowReading || Boolean(saved)
     form.setAttribute('aria-busy', String(busy))
     const differenceList = element('options-difference')
     differenceList.hidden = !differences
@@ -247,7 +328,6 @@
     }))
 
     if (Object.hasOwn(failures, result)) message(() => t(failures[result]), true)
-    if (result === 'loading') message(() => t('Reading saved settings…'), false, true)
     if (result === 'writing') {
       localText(savedToast, '')
       message(() => t('Saving…'), false, true)
@@ -255,7 +335,7 @@
     if (result === 'loaded') message(unsaved ? () => t('Settings refreshed. Your draft is still available.') : '')
     if (result === 'rebased') message(unsaved ? () => t('Latest settings loaded. Review your draft.') : () => t('Latest settings loaded.'))
     if (result === 'confirmed') {
-      if (setup) { location.replace(setupService ? '../../index.html' : 'index.html'); return }
+      if (setup && !setupService) { location.replace('index.html'); return }
       config?.saved(options.revision(saved?.configRevision))
       resetListenerResult()
       message(unsaved ? () => t('You have unsaved changes.') : '')
@@ -265,6 +345,8 @@
         toastTimer = setTimeout(() => { localText(savedToast, '') }, 1500)
       }
     }
+    updateActions()
+    if (['loaded', 'confirmed', 'rebased'].includes(result)) void checkAdoption()
   }
 
   const session = options.createSession({
@@ -280,33 +362,23 @@
     },
   }, render)
 
-  async function saveQueued() {
-    while (queued) {
-      if (!setup && !hasDraft(queued.values)) {
-        queued = undefined
-        message(hasDraft() ? () => t('You have unsaved changes.') : '')
-        continue
-      }
+  function saveDraft() {
+    if (saving) return saving
+    if (!saved || snapshot.refreshing || snapshot.pending || snapshot.differences || snapshot.result === 'read_failed') return Promise.resolve(false)
+    if (saveButton.disabled) return Promise.resolve(!hasDraft() && options.centerEnabled(saved))
+    const values = Object.fromEntries(Object.keys(inputs).map(name => [name, inputValue(name)]))
+    const requestTimeoutSec = inputs.requestTimeoutSec.valueAsNumber
+    let ingestPort = inputPort()
+    saving = (async () => {
       const delay = Math.ceil(nextWriteAt - performance.now())
-      if (delay > 0) {
-        form.setAttribute('aria-busy', 'true')
-        message(() => t('Saving…'), false, true)
-        await new Promise(resolve => setTimeout(resolve, delay))
-        continue
-      }
-      const { values, requestTimeoutSec } = queued
-      let { ingestPort } = queued
-      queued = undefined
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay))
       try {
         const listener = options.listenerSettings(values.ingestHost, ingestPort)
         const stored = options.settingsView(saved)
-        const changed = setup || values.ingestHost !== stored.ingestHost || values.ingestPort !== stored.ingestPort
+        const changed = !options.centerEnabled(saved) || values.ingestHost !== stored.ingestHost || values.ingestPort !== stored.ingestPort
         if (listener.ingestHost && changed && testUrl) {
-          if (values.ingestHost !== inputValue('ingestHost') || values.ingestPort !== inputValue('ingestPort')) continue
-          form.setAttribute('aria-busy', 'true')
           const port = await probeListener(listener)
-          if (port === undefined) continue
-          if (values.ingestHost !== inputValue('ingestHost') || values.ingestPort !== inputValue('ingestPort')) continue
+          if (port === undefined) return false
           if (ingestPort === undefined) {
             ingestPort = port
             values.ingestPort = String(port)
@@ -315,14 +387,14 @@
           }
         }
         const patch = options.settingsPatch({ ...values, requestTimeoutSec, ingestPort })
-        if (!setup && !hasDraft(options.settingsView(patch))) {
+        if (!setup && options.centerEnabled(saved) && options.revision(saved?.configRevision) && !hasDraft(options.settingsView(patch))) {
           renderSettings(saved, values)
           message(hasDraft() ? () => t('You have unsaved changes.') : '')
-          continue
+          return !hasDraft()
         }
         submitted = values
         await session.submit(patch)
-        if (snapshot.result === 'confirmed') continue
+        return snapshot.result === 'confirmed' && !hasDraft()
       } catch (error) {
         if (error instanceof options.FieldError) {
           if (error.field === 'reportUrl') reportAdvanced.open = true
@@ -330,8 +402,15 @@
           message(() => t(error.message), true)
         } else message(() => t('Could not save. Try again.'), true)
       }
-      queued = undefined
-    }
+      return false
+    })().finally(() => {
+      saving = undefined
+      form.setAttribute('aria-busy', String(snapshot.writing || snapshot.refreshing))
+      updateActions()
+    })
+    form.setAttribute('aria-busy', 'true')
+    updateActions()
+    return saving
   }
 
   function dispatchSubmit() {
@@ -343,20 +422,50 @@
   retry.addEventListener('click', dispatchSubmit)
   resetListenerResult()
   testButton.addEventListener('click', testListener)
-  if (setup || config) element('center-setup-actions').querySelector('button').addEventListener('click', event => {
+  saveButton.addEventListener('click', event => {
     event.preventDefault()
     dispatchSubmit()
   })
-  for (const [id] of config ? [['back-dashboard']] : destinations) {
+  function needsLeave() {
+    return Boolean(saving || saved && (hasDraft() || snapshot.pending || snapshot.differences))
+  }
+
+  function confirmLeave() {
+    leaving ??= (async () => {
+      if (saving && await saving && !needsLeave()) return waitForAdoption()
+      if (snapshot.pending) { reload.focus(); return false }
+      if (!needsLeave()) return true
+      leaveDialog.returnValue = 'cancel'
+      leaveDialog.showModal()
+      await new Promise(resolve => leaveDialog.addEventListener('close', resolve, { once: true }))
+      if (leaveDialog.returnValue === 'save') return await saveDraft() && await waitForAdoption()
+      if (leaveDialog.returnValue !== 'discard') return false
+      if (snapshot.differences) session.adoptLatest()
+      for (const [name, value] of Object.entries(options.settingsView(saved))) {
+        inputs[name].value = value
+        inputs[name].removeAttribute('aria-invalid')
+      }
+      renderAddress()
+      resetListenerResult()
+      message('')
+      updateActions()
+      return true
+    })().finally(() => { leaving = undefined })
+    return leaving
+  }
+
+  for (const [id, value] of [['settings-keep-editing', 'cancel'], ['settings-discard', 'discard'], ['settings-save-leave', 'save']]) {
+    element(id).addEventListener('click', () => leaveDialog.close(value))
+  }
+
+  const navigationIds = config ? ['sources-link', 'status-link', 'back-dashboard'] : destinations.map(([id]) => id)
+  for (const id of [...navigationIds, 'change-role', 'center-setup-back']) {
     const link = element(id)
     link.addEventListener('click', async event => {
-      if (!saving || config && (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) return
+      if (config && !config.isActive('settings') || !needsLeave() || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
       event.preventDefault()
-      await saving
-      if (snapshot.result === 'confirmed' && !hasDraft()) {
-        await config?.waitForService()
-        window.location.assign(link.href)
-      }
+      if (leaving) return
+      if (await confirmLeave()) window.location.assign(link.href)
     }, true)
   }
   for (const [name, input] of Object.entries(inputs)) {
@@ -365,12 +474,7 @@
       if (name === 'ingestHost' || name === 'ingestPort') resetListenerResult()
       if (name === 'ingestHost' || name === 'ingestPort' || name === 'reportUrl') renderAddress()
       if (saved && !saving && !snapshot.differences && !snapshot.pending) message(hasDraft() ? () => t('You have unsaved changes.') : '')
-    })
-    if (!setup) input.addEventListener('change', () => {
-      if (!saved) return
-      const stored = options.settingsView(saved)
-      if (config && listenerFields.some(field => inputValue(field) !== stored[field])) return
-      dispatchSubmit()
+      updateActions()
     })
   }
   form.addEventListener('keydown', event => {
@@ -382,19 +486,16 @@
   })
   form.addEventListener('submit', event => {
     event.preventDefault()
-    if (!saved || snapshot.refreshing || snapshot.pending || snapshot.differences) return
-    queued = {
-      values: Object.fromEntries(Object.keys(inputs).map(name => [name, inputValue(name)])),
-      requestTimeoutSec: inputs.requestTimeoutSec.valueAsNumber, ingestPort: inputPort(),
-    }
-    if (!saving) saving = saveQueued().finally(() => {
-      saving = undefined
-      form.setAttribute('aria-busy', String(snapshot.writing || snapshot.refreshing))
-    })
+    void saveDraft()
   })
   if (config) {
-    config.register('settings', { enter() {
-      if (!saving && !snapshot?.refreshing && !snapshot?.differences && (!saved || !hasDraft() || snapshot.pending)) void session.refresh()
-    } })
-  } else void session.refresh()
+    config.register('settings', {
+      enter() {
+        startStatus()
+        if (!saving && !snapshot?.refreshing && !snapshot?.differences && (!saved || !hasDraft() || snapshot.pending)) void session.refresh()
+      },
+      leave() { clearInterval(statusTimer); statusTimer = undefined; statusRequest = undefined },
+      needsLeave, confirmLeave,
+    })
+  } else { startStatus(); void session.refresh() }
 })()

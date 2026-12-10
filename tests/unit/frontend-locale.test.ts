@@ -34,7 +34,7 @@ function harness(languages: string[], embedded: boolean, staticBridge = false) {
     usageHubHost: { usageDisplay: { chineseUnits: false, rate: null } },
   })
   if (!embedded) window.parent = window
-  const root = Object.assign(new Node(), { lang: 'en' })
+  const root = Object.assign(new Node(), { lang: 'en', hidden: true })
   root.setAttribute('data-locale-pending', '')
   const label = new Node()
   label.dataset.t = 'Source name'
@@ -78,10 +78,21 @@ test('waits for the host before showing text and updates a visible error without
 
 test('keeps a newer native theme language when the static hello resolves late', async () => {
   const { root, theme, hello } = harness(['en-US'], true, true)
+  expect(root.hidden).toBe(true)
   theme('zh-TW')
+  expect(root.hidden).toBe(true)
   hello.resolve({ lang: 'de' })
   await hello.promise
   expect(root.lang).toBe('zh-TW')
+  expect(root.hidden).toBe(false)
+})
+
+test('static pages remain hidden outside the host even if locale initialization completes', async () => {
+  const { root, hello, timeout } = harness(['zh-CN'], false, true)
+  timeout()
+  hello.resolve({ lang: 'zh' })
+  await hello.promise
+  expect(root.hidden).toBe(true)
 })
 
 test('uses browser language only for standalone or timeout and accepts a late host update', () => {
@@ -117,6 +128,23 @@ test('every translated catalog covers the same keys and preserves named slots', 
   expect(locale.t('{count} calls', { count: 2 }, 2)).toBe('2 calls')
   expect(locale.t('Untranslated text')).toBe('Untranslated text')
   expect(locale.t('Breakdown for {name}', { name: '{count} <name>' })).toBe('Breakdown for {count} <name>')
+})
+
+test('localizes the hub setup guide in every supported language', () => {
+  const { locale, catalogs } = harness(['en-US'], false)
+  const settings = readFileSync(new URL('../../page/settings.html', import.meta.url), 'utf8')
+  const guide = settings.match(/<section\b[^>]*id="center-guide"[\s\S]*?<\/section>/u)?.[0] ?? ''
+  const keys = [...guide.matchAll(/\bdata-t="([^"]+)"/gu)].map(match => match[1])
+  expect(keys).toHaveLength(6)
+  for (const key of keys) expect(locale.t(key)).toBe(key)
+  for (const lang of ['zh', 'zh-TW', 'ja', 'de']) {
+    locale.fromHost(lang)
+    for (const key of keys) {
+      expect(Object.hasOwn(catalogs[lang], key)).toBe(true)
+      expect(locale.t(key)).toBe(catalogs[lang][key])
+    }
+    expect(locale.t(keys[3])).toContain('192.168.0.101/32')
+  }
 })
 
 test('localizes the device to update and the guidance for keeping settings', () => {

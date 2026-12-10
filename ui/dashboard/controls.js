@@ -29,6 +29,12 @@ function element(tag, text, className) {
   return node
 }
 
+function skeleton(shape) {
+  const node = element('span', undefined, `skeleton ${shape}`)
+  node.setAttribute('aria-hidden', 'true')
+  return node
+}
+
 function tokens(totals) { return totals.input + totals.output + (totals.cacheRead ?? 0) + (totals.cacheWrite ?? 0) }
 
 function tokenText(count, compact = false) {
@@ -61,12 +67,149 @@ function exactValue(node, exact, focusable = true) {
   node.setAttribute('aria-label', exact)
 }
 
+// Magpie agent.Clients() and app.js icon formats, baseline 003ea565e.
+// Include every public agent ID so remote-only agents have the same logos.
 const agentBrands = new Map([
-  ['codex', ['Codex', 'codex-color']], ['claude', ['Claude Code', 'claudecode-color']],
-  ['claude-desktop', ['Claude Desktop', 'claude-color']], ['dsh', ['DeepSeek Harness', 'deepseek-color']],
-  ['gemini', ['Gemini CLI', 'gemini-color']], ['magpie', ['magpie', 'magpie']],
+  ['agy', ['Antigravity CLI', 'antigravity-color.svg']],
+  ['aionui', ['AionUi', 'aionui.svg']],
+  ['air', ['JetBrains Air', 'air.svg']],
+  ['air-ide', ['Air (JetBrains IDEs)', 'air.svg']],
+  ['alma', ['Alma', 'alma.png']],
+  ['amp', ['Amp', 'amp-color.svg']],
+  ['ante', ['Ante', 'generic']],
+  ['antigravity', ['Antigravity', 'antigravity-color.svg']],
+  ['aside', ['Aside', 'aside.svg']],
+  ['astrbot', ['AstrBot', 'astrbot.svg']],
+  ['atomcode', ['AtomCode', 'atomcode.png']],
+  ['avibe', ['Avibe', 'avibe.png']],
+  ['bob', ['Bob', 'bob-color.svg']],
+  ['bub', ['Bub', 'bub.svg']],
+  ['catpaw', ['CatPaw', 'catpaw.png']],
+  ['cc-haha', ['cc-haha', 'cc-haha.svg']],
+  ['cherrystudio', ['Cherry Studio', 'cherrystudio-color.svg']],
+  ['cindy', ['Cindy', 'cindy.png']],
+  ['claude', ['Claude Code', 'claudecode-color.svg']],
+  ['claude-desktop', ['Claude Desktop', 'claude-color.svg']],
+  ['claude-science', ['Claude Science', 'claude-color.svg']],
+  ['cline', ['Cline', 'cline.svg']],
+  ['codebuddy', ['CodeBuddy', 'codebuddy-color.svg']],
+  ['codex', ['Codex', 'codex-color.svg']],
+  ['commandcode', ['Command Code', 'commandcode.svg']],
+  ['copilot', ['Copilot CLI', 'githubcopilot.svg']],
+  ['copilot-app', ['GitHub Copilot', 'copilot-app.png']],
+  ['copilot-jetbrains', ['Copilot (JetBrains)', 'githubcopilot.svg']],
+  ['craft-agents', ['Craft Agents', 'craft-agents-color.svg']],
+  ['crush', ['Crush', 'crush.png']],
+  ['curl', ['curl', 'curl.svg']],
+  ['cursor', ['Cursor CLI', 'cursor.svg']],
+  ['cursor-local', ['Cursor Private Inference', 'cursor.svg']],
+  ['deveco', ['DevEco Code', 'deveco-color.svg']],
+  ['devin', ['Devin', 'devin.svg']],
+  ['dim', ['Dim', 'dim-color.svg']],
+  ['dimcode', ['DimCode', 'dim-color.svg']],
+  ['droid', ['Droid', 'factory.svg']],
+  ['ds-bot', ['DS Bot', 'deepseek-color.svg']],
+  ['dsh', ['DeepSeek Harness', 'deepseek-color.svg']],
+  ['empryo', ['Empryo', 'empryo-color.svg']],
+  ['feynman', ['Feynman', 'feynman.svg']],
+  ['flowdown', ['FlowDown', 'flowdown-color.svg']],
+  ['fx', ['fx', 'fx.svg']],
+  ['gemini', ['Gemini CLI', 'geminicli-color.svg']],
+  ['goose', ['Goose', 'goose.svg']],
+  ['grok', ['Grok Build', 'xai.svg']],
+  ['grok-app', ['Grok App', 'grok.svg']],
+  ['hanako', ['OpenHanako', 'hanako.png']],
+  ['hermes', ['Hermes Agent', 'hermes.svg']],
+  ['hindsight', ['Hindsight', 'hindsight.png']],
+  ['infinitary', ['Infinitary', 'infinitary-color.svg']],
+  ['jcode', ['jcode', 'jcode.svg']],
+  ['kettu', ['Kettu', 'kettu-color.svg']],
+  ['kigi', ['Kigi', 'kigi.svg']],
+  ['kimi', ['Kimi Code', 'kimi.svg']],
+  ['kimi-code-desktop', ['Kimi Code Desktop', 'kimi-code-desktop.png']],
+  ['kirocrew', ['Kiro Crew', 'generic']],
+  ['kun', ['Kun', 'kun.png']],
+  ['liveagent', ['LiveAgent', 'liveagent-color.svg']],
+  ['lobehub', ['LobeHub', 'lobehub-color.svg']],
+  ['lody', ['Lody', 'lody.png']],
+  ['magpie', ['magpie', 'magpie.svg']],
+  ['memory', ['Memory', 'memory.svg']],
+  ['mimocode', ['MiMo Code', 'mimocode.svg']],
+  ['minimax-code', ['MiniMax Code', 'minimax-color.svg']],
+  ['miniq', ['miniQ', 'miniq-color.svg']],
+  ['morph', ['Mister Morph', 'mistermorph-color.svg']],
+  ['mothx', ['MothX', 'mothx.png']],
+  ['mu', ['mu', 'mu.svg']],
+  ['muse', ['Muse Code', 'meta-color.svg']],
+  ['nanobot', ['nanobot', 'nanobot-color.svg']],
+  ['newmax', ['NewMax', 'generic']],
+  ['nowledge-mem', ['Nowledge Mem', 'nowledge-mem.png']],
+  ['obsidian', ['Obsidian', 'obsidian.svg']],
+  ['oi', ['oi', 'oi.svg']],
+  ['omo', ['OmO', 'omo.svg']],
+  ['omp', ['omp', 'omp.svg']],
+  ['open-code-review', ['Open Code Review', 'open-code-review.svg']],
+  ['openbot', ['OpenBot', 'openbot.png']],
+  ['openchamber', ['OpenChamber', 'openchamber.svg']],
+  ['openclaw', ['OpenClaw', 'openclaw.svg']],
+  ['opencode', ['OpenCode', 'opencode.svg']],
+  ['openmausbot', ['OpenMausBot', 'openmausbot-color.svg']],
+  ['openpencil', ['OpenPencil', 'generic']],
+  ['orca', ['Orca', 'orca.png']],
+  ['paimon', ['Paimon', 'paimon.svg']],
+  ['paseo', ['Paseo', 'generic']],
+  ['pencil', ['Pencil', 'generic']],
+  ['penguin', ['PenguinHarness', 'penguin-color.svg']],
+  ['pi', ['Pi', 'pi.svg']],
+  ['pi-desktop', ['PI-Desktop', 'pi-desktop.png']],
+  ['popagent', ['PopAgent', 'popagent.png']],
+  ['prime-agent', ['Prime Agent', 'prime-agent.svg']],
+  ['proval', ['Proval', 'proval-color.svg']],
+  ['qoder', ['Qoder', 'qoder.svg']],
+  ['qoder-cn', ['Qoder CN', 'qoder.svg']],
+  ['qwen', ['Qwen Code', 'qwen-color.svg']],
+  ['qwenpaw', ['QwenPaw', 'qwenpaw.svg']],
+  ['raft', ['Raft', 'generic']],
+  ['raycast', ['Raycast', 'raycast.svg']],
+  ['reasonix', ['Reasonix Studio', 'reasonix-color.svg']],
+  ['shelley', ['Shelley', 'shelley-color.svg']],
+  ['snow', ['Snow CLI', 'snow.png']],
+  ['stepcode', ['StepCode', 'stepfun.svg']],
+  ['t3code', ['T3 Code', 't3code.svg']],
+  ['tinycast', ['Tinycast', 'tinycast.svg']],
+  ['tuanjie-cowork', ['Tuanjie Cowork', 'tuanjie-cowork-color.svg']],
+  ['vibe', ['Mistral Vibe', 'mistral-color.svg']],
+  ['vscode', ['VS Code', 'vscode.svg']],
+  ['vscode-insiders', ['VS Code Insiders', 'vscode.svg']],
+  ['vscodium', ['VSCodium', 'vscode.svg']],
+  ['workbuddy', ['WorkBuddy', 'workbuddy-color.svg']],
+  ['workbuddy-ai', ['WorkBuddy AI', 'workbuddy-color.svg']],
+  ['wox', ['Wox', 'wox.svg']],
+  ['zcode', ['ZCode', 'zcode.png']],
+  ['zed', ['Zed', 'zed.svg']],
+  ['zoo-code', ['Zoo Code', 'zoo-code.png']],
 ])
 function brandIcon(key) {
+  if (/\.(svg|png)$/.test(key)) {
+    const icon = element('span', undefined, 'stat-icon brand-icon')
+    icon.setAttribute('aria-hidden', 'true')
+    icon.dataset.icon = key.replace(/\.(svg|png)$/, '')
+    const image = element('img')
+    const src = `icons/${key}`
+    image.alt = ''
+    image.draggable = false
+    image.onerror = () => icon.replaceWith(brandIcon('generic'))
+    if (key.endsWith('.svg') && !key.endsWith('-color.svg')) {
+      image.onload = () => {
+        const mask = element('span', undefined, 'brand-mask')
+        mask.style.setProperty('--brand-image', `url("${src}")`)
+        icon.replaceChildren(mask)
+      }
+    }
+    image.setAttribute('src', src)
+    icon.append(image)
+    return icon
+  }
   const icon = document.createElementNS(svgNamespace, 'svg')
   icon.setAttribute('class', 'stat-icon')
   icon.setAttribute('aria-hidden', 'true')

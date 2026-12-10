@@ -132,8 +132,8 @@ test.each([6, 7] as const)('rebuilds initialized center v%i once while preservin
       }
       expect(ledger!.db.query('SELECT * FROM usage_buckets').all()).toEqual([])
       expect(ledger!.db.query('SELECT * FROM session_summaries').all()).toEqual([])
-      expect(ledger!.db.query('PRAGMA user_version').get()).toEqual({ user_version: 8 })
-      expect(ledger!.db.query('SELECT * FROM __drizzle_migrations').all()).toHaveLength(1)
+      expect(ledger!.db.query('PRAGMA user_version').get()).toEqual({ user_version: 9 })
+      expect(ledger!.db.query('SELECT * FROM __drizzle_migrations').all()).toHaveLength(2)
       expect(await readStateJson(directory, 'center-state.json')).toMatchObject({ id, initialized: true, registrations: [] })
       expect(await Bun.file(abandoned).exists()).toBe(false)
       const description = JSON.stringify((await manage(management)).body)
@@ -171,7 +171,7 @@ test('recovers a completed first creation with the pending enrollment state', as
 })
 
 test.each([
-  { label: 'higher version', sql: 'PRAGMA user_version = 9', issue: 'ledger_version_unsupported' },
+  { label: 'higher version', sql: 'PRAGMA user_version = 10', issue: 'ledger_version_unsupported' },
   { label: 'wrong legacy shape', sql: 'PRAGMA user_version = 6', issue: 'ledger_version_unsupported' },
   { label: 'missing migration journal', sql: 'PRAGMA user_version = 8', issue: 'ledger_version_unsupported' },
   { label: 'missing local device', sql: "DELETE FROM sources WHERE id = 'local'", issue: 'ledger_invalid' },

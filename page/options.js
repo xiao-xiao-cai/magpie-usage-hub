@@ -309,6 +309,40 @@ const usageHubOptions = (() => {
     }).map(field => fieldLabels[field])
   }
 
+  const loadingDelay = 200
+  const minimumLoadingTime = 150
+
+  function waitForRead(signal, delay) {
+    return new Promise(resolve => {
+      function finish() {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', finish)
+        resolve()
+      }
+      const timer = setTimeout(finish, delay)
+      signal?.addEventListener('abort', finish, { once: true })
+      if (signal?.aborted) finish()
+    })
+  }
+
+  function deferLoading(signal, show) {
+    let shownAt
+    const timer = setTimeout(() => {
+      shownAt = performance.now()
+      show()
+    }, loadingDelay)
+    const cancel = () => clearTimeout(timer)
+    signal?.addEventListener('abort', cancel, { once: true })
+    return async (hold = false) => {
+      cancel()
+      signal?.removeEventListener('abort', cancel)
+      if (hold && shownAt !== undefined) {
+        const remaining = shownAt + minimumLoadingTime - performance.now()
+        if (remaining > 0) await waitForRead(signal, remaining)
+      }
+    }
+  }
+
   function createSession(bridge, publish) {
     let saved = null
     let pending = null
@@ -316,9 +350,11 @@ const usageHubOptions = (() => {
     let sequence = 0
     let writing = false
     let refreshing = false
+    let slowReading = false
+    let readController
 
     function report(result) {
-      publish({ result, saved, writing, refreshing, pending: pending !== null, latest: conflict?.latest, differences: conflict?.differences })
+      publish({ result, saved, writing, refreshing, slowReading, pending: pending !== null, latest: conflict?.latest, differences: conflict?.differences })
     }
 
     async function read() {
@@ -342,15 +378,26 @@ const usageHubOptions = (() => {
     async function refresh() {
       if (writing) return
       const request = ++sequence
+      readController?.abort()
+      const controller = new AbortController()
+      readController = controller
       refreshing = true
+      slowReading = false
       report('loading')
+      const finishLoading = deferLoading(controller.signal, () => {
+        slowReading = true
+        report('loading')
+      })
       let result = pending ? 'readback_failed' : 'read_failed'
       try {
         const latest = await read()
+        await finishLoading(!saved)
         if (sequence === request) result = acceptRead(latest)
-      } catch {}
+      } catch {} finally { void finishLoading() }
       if (sequence !== request) return
+      readController = undefined
       refreshing = false
+      slowReading = false
       report(result)
     }
 
@@ -401,6 +448,7 @@ const usageHubOptions = (() => {
   }
 
   return { FieldError, revision, createId, centerEnabled, dashboardSearch, dashboardTimestamp, pageServiceLink,
-    desktopEntryLink, desktopSourceLink, sourceFragment, settingsView, settingsPatch, listenerSettings, reportAddress, sourcePatch, roleOf, serviceStatus, createSession }
+    desktopEntryLink, desktopSourceLink, sourceFragment, settingsView, settingsPatch, listenerSettings, reportAddress, sourcePatch, roleOf, serviceStatus,
+    loadingDelay, waitForRead, deferLoading, createSession }
 })()
 if (typeof window !== 'undefined') window.usageHubOptions = usageHubOptions

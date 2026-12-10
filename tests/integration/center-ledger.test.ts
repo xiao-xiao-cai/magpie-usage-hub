@@ -180,7 +180,7 @@ test('rejects an unrecognized legacy schema and reopens a migrated ledger', asyn
     const reopened = openCenterLedger(freshPath)
     try {
       expect(reopened.centerId).toBe(id)
-      expect(reopened.db.query('PRAGMA user_version').get()).toEqual({ user_version: 8 })
+      expect(reopened.db.query('PRAGMA user_version').get()).toEqual({ user_version: 9 })
       expect(reopened.db.query<{ name: string }, []>('PRAGMA table_info(usage_buckets)').all().map(column => column.name))
         .toEqual(['source_id', 'generation', 'bucket_key', 'time_ms', 'agent', 'model', 'totals', 'session_totals'])
     } finally { reopened.db.close(true) }

@@ -312,7 +312,7 @@ test('one-time enrollment expires, retries safely after a lost reply, and binds 
     const incompatible = (await send()).body
     expect(incompatible.sources[0]).toMatchObject({ phase: 'awaiting_contact', lastSeenAt: null, reportingIssue: 'source_update_required' })
     expect((await send({ ...invite, action: 'prepare_create', revision: incompatible.revision })).status).toBe(409)
-    expect(await (await checkpoint({ [reportingProtocolHeaders.min]: '3', [reportingProtocolHeaders.max]: '4' })).json())
+    expect(await (await checkpoint({ [reportingProtocolHeaders.min]: '4', [reportingProtocolHeaders.max]: '5' })).json())
       .toEqual({ error: { code: 'center_update_required' } })
     expect((await send()).body.sources[0]).toMatchObject({ phase: 'awaiting_contact', lastSeenAt: null, reportingIssue: 'center_update_required' })
     expect(await (await checkpoint()).json()).toEqual({ error: { code: 'source_pending_approval' } })
@@ -447,7 +447,7 @@ test('a blocked reporting port preserves local collection and recovers on the sa
     const queryToken = 'c'.repeat(64)
     const pages = serveDiagnostics(diagnostics, 0, runtime.dashboard, runtime.manage, undefined, adminToken, undefined, queryToken)
     try {
-      for (const [version, issue] of [[2, null], [1, 'source_update_required'], [3, 'center_update_required'], [2, null]] as const) {
+      for (const [version, issue] of [[2, null], [1, 'source_update_required'], [4, 'center_update_required'], [3, null]] as const) {
         const checkpoint = await fetch(new URL(ingestPaths.checkpoint, enrollment.centerUrl), { headers: {
           Authorization: `Bearer ${token}`, [reportingProtocolHeaders.min]: String(version), [reportingProtocolHeaders.max]: String(version),
         }, signal: AbortSignal.timeout(2000) })

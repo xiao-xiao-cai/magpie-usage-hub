@@ -4,19 +4,19 @@ import { createCalendar } from '../center/time.ts'
 import { StateError } from '../state/errors.ts'
 import { migrateAggregate } from '../state/migrations.ts'
 import { assertSqliteHealthy, checkSqliteFiles, removeSqliteRebuildTemps, replaceSqliteDatabase } from '../state/preview-rebuild.ts'
-import { mapNativePage } from './mapping.ts'
-import { pageBodyLimit, readPageSubmission, type Checkpoint, type PageSubmission, type UsageRow } from './protocol.ts'
+import { deriveSessionKey, mapNativePage } from './mapping.ts'
+import { pageBodyLimit, readPageSubmission, sessionTitleLimit, type Checkpoint, type PageSubmission, type SessionTitleChange, type UsageRow } from './protocol.ts'
 import { addTotals, emptySessionTotals, emptyTotals, sessionMetricKeys, summaryId, usageTotals,
   type BucketKey, type Summary, type SummaryKey, type Totals } from './summary.ts'
 import type { RuntimeSnapshot } from './runtime-snapshot.ts'
-import type { SessionActivitySnapshot } from './session-activity.ts'
+import type { NativeSessionTitle, SessionActivitySnapshot } from './session-activity.ts'
 
 type Contribution = { bucket: BucketKey; sessionKey: string | null; totals: Totals }
 type Saved = { centerId: string; generation: number; cursor: string; timeZone: string; pending: string | null }
 type StoredContribution = { seq: number; data: string | null }
 
 export class SummaryPageTooLarge extends Error {}
-export const aggregateVersion = 2
+export const aggregateVersion = 3
 
 export class AggregateFailure extends Error {
   constructor(readonly code: 'aggregate_unprotected' | 'aggregate_version_unsupported' | 'aggregate_invalid' | 'aggregate_rebuild_failed') {
@@ -121,6 +121,43 @@ function aggregateStore(db: Database, secret: string) {
       session_key = excluded.session_key, data = excluded.data`)
   const bucketRows = db.query<{ data: string }, [string]>('SELECT data FROM contributions WHERE bucket_key = ?')
   const sessionRows = db.query<{ data: string }, [string]>('SELECT data FROM contributions WHERE session_key = ?')
+  const knownSession = db.query('SELECT 1 FROM contributions WHERE session_key = ? LIMIT 1')
+  const savedTitles = db.query<{ sessionKey: string; title: string }, []>('SELECT session_key AS sessionKey, title FROM session_titles')
+  const storeTitle = db.query(`INSERT INTO session_titles VALUES (?, ?) ON CONFLICT(session_key) DO UPDATE SET title = excluded.title`)
+  const removeTitle = db.query('DELETE FROM session_titles WHERE session_key = ?')
+
+  function prepareTitles(snapshot: NativeSessionTitle[] | null): SessionTitleChange[] | null | undefined {
+    const previous = new Map(savedTitles.all().map(({ sessionKey, title }) => [sessionKey, title]))
+    if (snapshot === null) {
+      if (!previous.size) return undefined
+      db.run('DELETE FROM session_titles')
+      return null
+    }
+    const desired = new Map<string, string | null>()
+    for (const { agent, app, id, title } of snapshot) {
+      for (const name of new Set([agent, app ?? agent])) {
+        const key = deriveSessionKey(secret, name, id)
+        if (knownSession.get(key)) desired.set(key, desired.has(key) && desired.get(key) !== title ? null : title)
+      }
+    }
+    const changes: SessionTitleChange[] = []
+    // Clear titles that disappeared or are no longer authorized before adding new ones.
+    for (const [sessionKey] of previous) {
+      if (changes.length === sessionTitleLimit) break
+      if (!desired.get(sessionKey)) {
+        removeTitle.run(sessionKey)
+        changes.push({ sessionKey, title: null })
+      }
+    }
+    for (const [sessionKey, title] of desired) {
+      if (changes.length === sessionTitleLimit) break
+      if (title && previous.get(sessionKey) !== title) {
+        storeTitle.run(sessionKey, title)
+        changes.push({ sessionKey, title })
+      }
+    }
+    return changes.length ? changes : undefined
+  }
 
   function summarize(key: SummaryKey): Summary | null {
     const session = 'sessionKey' in key
@@ -155,7 +192,7 @@ function aggregateStore(db: Database, secret: string) {
     const saved = progress.get()
     if (!saved || saved.centerId !== checkpoint.centerId || saved.generation !== checkpoint.generation) {
       if (checkpoint.cursor !== 'start') return { needsRebuild: true } as const
-      db.exec('DELETE FROM contributions; DELETE FROM progress;')
+      db.exec('DELETE FROM contributions; DELETE FROM session_titles; DELETE FROM progress;')
       db.run('INSERT INTO progress VALUES (1, ?, ?, ?, ?, NULL)', [checkpoint.centerId, checkpoint.generation, checkpoint.cursor, checkpoint.timeZone])
       return {}
     }
@@ -185,7 +222,7 @@ function aggregateStore(db: Database, secret: string) {
   }
 
   const prepare = db.transaction((checkpoint: Checkpoint, payload: unknown, runtime: RuntimeSnapshot | null = null,
-    activity?: SessionActivitySnapshot | null) => {
+    activity?: SessionActivitySnapshot | null, titles?: NativeSessionTitle[] | null) => {
     const saved = progress.get()
     if (!saved || saved.pending !== null || saved.centerId !== checkpoint.centerId || saved.generation !== checkpoint.generation
       || saved.cursor !== checkpoint.cursor || saved.timeZone !== checkpoint.timeZone) throw new Error('aggregate_checkpoint_mismatch')
@@ -221,6 +258,10 @@ function aggregateStore(db: Database, secret: string) {
       const summary = summarize(key)
       if (summary) page.upserts.push(summary)
       else page.removals.push(key)
+    }
+    if (!native.hasMore && titles !== undefined) {
+      const changes = prepareTitles(titles)
+      if (changes !== undefined) page.sessionTitles = changes
     }
     const submission = readPageSubmission(page)
     const encoded = JSON.stringify(submission)

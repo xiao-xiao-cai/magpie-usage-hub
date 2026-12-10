@@ -113,6 +113,10 @@ function centerStore(db: Database, centerId: string, timeZone: string) {
       first_hour = excluded.first_hour, last_hour = excluded.last_hour, models = excluded.models, totals = excluded.totals`)
   const removeBucket = db.query('DELETE FROM usage_buckets WHERE source_id = ? AND generation = ? AND bucket_key = ?')
   const removeSession = db.query('DELETE FROM session_summaries WHERE source_id = ? AND generation = ? AND session_key = ?')
+  const upsertTitle = db.query(`INSERT INTO session_titles SELECT ?1, ?2, ?3, ?4
+    WHERE EXISTS (SELECT 1 FROM session_summaries WHERE source_id = ?1 AND generation = ?2 AND session_key = ?3)
+    ON CONFLICT (source_id, generation, session_key) DO UPDATE SET title = excluded.title`)
+  const removeTitle = db.query('DELETE FROM session_titles WHERE source_id = ? AND generation = ? AND session_key = ?')
 
   function source(id: string): SourceRow {
     const record = getSource.get(id)
@@ -143,6 +147,7 @@ function centerStore(db: Database, centerId: string, timeZone: string) {
     const predicate = publish ? '<>' : '='
     db.run(`DELETE FROM usage_buckets WHERE source_id = ? AND generation ${predicate} ?`, [sourceId, generation])
     db.run(`DELETE FROM session_summaries WHERE source_id = ? AND generation ${predicate} ?`, [sourceId, generation])
+    db.run(`DELETE FROM session_titles WHERE source_id = ? AND generation ${predicate} ?`, [sourceId, generation])
   }
 
   function writableSource(sourceId: string, revision: string): SourceRow {
@@ -200,6 +205,14 @@ function centerStore(db: Database, centerId: string, timeZone: string) {
       else {
         if (calendar.hourStart(row.hour) !== row.hour) throw new CenterFailure(400, 'invalid_page_row')
         removed += removeBucket.run(sourceId, generation, summaryId(row)).changes
+      }
+    }
+    if (page.sessionTitles === null) {
+      db.run('DELETE FROM session_titles WHERE source_id = ?', [sourceId])
+    } else {
+      for (const { sessionKey, title } of page.sessionTitles ?? []) {
+        if (title === null) removeTitle.run(sourceId, generation, sessionKey)
+        else upsertTitle.run(sourceId, generation, sessionKey, title)
       }
     }
     const publish = !hasMore && record.phase !== 'sync'
@@ -328,7 +341,7 @@ function centerStore(db: Database, centerId: string, timeZone: string) {
   }
 }
 
-export const ledgerVersion = 8
+export const ledgerVersion = 9
 
 // Fingerprints of the released v6 and preview v7 schema SQL, normalized for whitespace and case.
 const legacySchemas = new Map([
@@ -346,7 +359,7 @@ function databaseVersion(db: Database) {
 function readCenterIdentity(db: Database, timeZone?: string, expected?: ExpectedCenter): CenterIdentity {
   const invalid = () => new CenterFailure(503, 'ledger_invalid')
   const version = databaseVersion(db)
-  if (version !== ledgerVersion) {
+  if (version < 8 || version > ledgerVersion) {
     const schema = db.query<{ sql: string }, []>(`SELECT sql FROM sqlite_schema WHERE sql IS NOT NULL
       AND substr(name, 1, 7) <> 'sqlite_' ORDER BY name`).all().map(({ sql }) => sql.replace(/\s+/gu, '').toLowerCase())
     if (legacySchemas.get(version) !== createHash('sha256').update(JSON.stringify(schema)).digest('hex')) {
@@ -420,7 +433,7 @@ export function isInitializedCenterLedger(path: string, expected?: ExpectedCente
     if (!legacySchemas.has(databaseVersion(db))) {
       // Retention verifies the migration journal in query-only mode.
       db.exec('PRAGMA query_only = ON')
-      migrateCenter(db)
+      migrateCenter(db, true)
     }
     readCenterIdentity(db, undefined, expected)
     assertSqliteHealthy(db)

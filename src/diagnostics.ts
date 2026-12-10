@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { readdirSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { isRecord, readJsonBody } from './center/http.ts'
@@ -129,6 +130,12 @@ const dashboardAssets = new Map([
   ['/dashboard/dashboard.js', ['dashboard/dashboard.js', 'text/javascript; charset=utf-8']],
   ['/dashboard/dashboard.css', ['dashboard/dashboard.css', 'text/css; charset=utf-8']],
 ])
+for (const entry of readdirSync(new URL('../ui/dashboard/icons/', import.meta.url), { withFileTypes: true })) {
+  if (entry.isFile() && /\.(svg|png)$/.test(entry.name)) {
+    const file = `dashboard/icons/${entry.name}`
+    dashboardAssets.set(`/${file}`, [file, entry.name.endsWith('.png') ? 'image/png' : 'image/svg+xml'])
+  }
+}
 const sourceAssets = new Map([
   ...['/entry.js', '/source-entry.js', '/options.js', '/host.js', '/i18n.js', '/messages.js', '/theme.css', '/shared.css', '/configuration.css', '/configuration.js']
     .map(path => [path, assets.get(path)!] as const),
@@ -308,24 +315,27 @@ export function serveDiagnostics(
       if (path === '/' && [...url.searchParams.keys()].some(key => !entryParameters.has(key))) {
         return new Response(null, { status: 404, headers })
       }
-      const entryView = url.searchParams.get('view')
-      if (path === '/' && entryView === 'center-setup') {
+      // A pending center revision still uses the overview entry while the worker changes roles.
+      const entryView = url.searchParams.get('view') ?? (source && !url.search ? 'source' : null)
+      const pageDocument = path === '/' || (!source && path === '/configuration/') || (dashboard && path === '/dashboard/')
+      if (pageDocument) {
+        if (request.headers.get('sec-fetch-dest') !== 'iframe') {
+          return new Response('Open Magpie Usage Hub in Magpie.', { status: 403, headers })
+        }
         headers.delete('Access-Control-Allow-Origin')
         headers.set('Content-Type', 'text/html; charset=utf-8')
         headers.set('Content-Security-Policy', `${headers.get('Content-Security-Policy')}; frame-ancestors 'self'`)
+      }
+      if (path === '/' && entryView === 'center-setup') {
         const template = await Bun.file(new URL('../page/settings.html', import.meta.url)).text()
         return new Response(useServiceBridge(template).replace('<body>', '<body data-center-setup-service>')
           .replace('</head>', `<meta name="usage-admin-token" content="${adminToken}">\n</head>`), { headers })
       }
       if (path === '/' && (entryView === 'source' || entryView === 'source-desktop')) {
-        headers.delete('Access-Control-Allow-Origin')
-        headers.set('Content-Type', 'text/html; charset=utf-8')
         const desktop = entryView === 'source-desktop'
         if (desktop) {
           const local = `http://127.0.0.1:${server.port}`
           headers.set('Content-Security-Policy', `sandbox allow-scripts; default-src 'none'; script-src ${local}; style-src ${local}; connect-src ${local}; base-uri 'none'; form-action 'none'; frame-ancestors http://wails.localhost wails://localhost`)
-        } else {
-          headers.set('Content-Security-Policy', `${headers.get('Content-Security-Policy')}; frame-ancestors 'self'`)
         }
         const template = await Bun.file(new URL('../page/index.html', import.meta.url)).text()
         return new Response(useServiceBridge(template).replace('<body>', desktop ? '<body data-source-service data-source-desktop>' : '<body data-source-service>')
@@ -334,22 +344,16 @@ export function serveDiagnostics(
       }
       if (source && path !== '/' && path !== '/api/status' && !sourceAssets.has(path)) return new Response(null, { status: 404, headers })
       if (path === '/configuration/') {
-        headers.delete('Access-Control-Allow-Origin')
-        headers.set('Content-Type', 'text/html; charset=utf-8')
-        headers.set('Content-Security-Policy', `${headers.get('Content-Security-Policy')}; frame-ancestors 'self'`)
         return new Response(await configurationPage(adminToken), { headers })
       }
 
       if (path === '/' && entryView === null) {
-        headers.set('Content-Type', 'text/html; charset=utf-8')
         const template = await Bun.file(new URL('../ui/entry.html', import.meta.url)).text()
         return new Response(template.replace('__CENTER_AVAILABLE__', dashboard ? 'yes' : 'no'), { headers })
       }
 
       if (dashboard && path === '/dashboard/') {
-        headers.delete('Access-Control-Allow-Origin')
-        headers.set('Content-Type', 'text/html; charset=utf-8')
-        headers.set('Content-Security-Policy', `${headers.get('Content-Security-Policy')}; frame-ancestors 'self'`)
+        headers.set('Content-Security-Policy', `${headers.get('Content-Security-Policy')}; img-src 'self'`)
         const template = await Bun.file(new URL('../ui/dashboard/index.html', import.meta.url)).text()
         return new Response(template.replace('__USAGE_QUERY_TOKEN__', queryToken), { headers })
       }

@@ -1,45 +1,55 @@
+<div align="center">
+
 # Magpie Usage Hub
 
-Magpie Usage Hub 将多台设备的 Magpie 用量集中到一个 Web 看板。你可以按设备和时段查看请求数、token 用量、费用和会话统计，并了解各设备的运行情况。
+A unified usage dashboard for Magpie across multiple devices.
 
-## 可以看什么
+[![npm](https://img.shields.io/npm/v/magpie-usage-hub?style=flat)](https://www.npmjs.com/package/magpie-usage-hub)
+[![License](https://img.shields.io/badge/License-MIT-blue?style=flat)](LICENSE)
+[![Magpie](https://img.shields.io/badge/Magpie-Plugin-6366f1?style=flat)](https://usemagpie.ai/)
+![Languages](https://img.shields.io/badge/Languages-5-teal?style=flat)
+[![Downloads](https://img.shields.io/npm/dm/magpie-usage-hub?style=flat)](https://www.npmjs.com/package/magpie-usage-hub)
 
-- **概览。** 查看每台设备的同步进度、当前请求和排队数、可用模型与供应商数量、所选时段用量及趋势。
-- **请求。** 按设备、agent 和模型查看用量、调用质量、模型速度及小时汇总。趋势可按小时、日或周展示，年度热力图覆盖近 53 周。
-- **会话。** 查看匿名会话的累计用量、趋势、排行和最近活动，按预设周期了解已授权设备的活跃时长和项目数。
-- **上下文。** 按 agent 查看输入与输出用量、缓存命中率、推理 token、上下文压缩次数及样本覆盖。
+English | [简体中文](README.zh-CN.md)
 
-可选择今天、近 24 小时、近 7 天、近 30 天、90 天、全部时间或自定义整点范围。主 token 用量包含非缓存输入、输出及缓存读写，费用为 Magpie 的已计价估算金额。
+</div>
 
-首次接入会补齐可读取的历史，连接恢复后会从中心确认的位置继续同步。可在概览和来源管理查看设备的同步进度。
+Magpie Usage Hub brings requests, token usage, costs, and session statistics into a single dashboard in Magpie Web. Monitor device activity, compare model costs, and explore usage trends across devices or on a single device.
 
-## 安装与接入
+## 📊 Features
 
-在中心和来源设备上都安装同一个插件。
+- **Overview.** Track device connectivity, sync progress, active and queued requests, available models and providers, and usage, costs, and request trends over the selected period.
+- **Requests.** Analyze usage, costs, success rates, cache hit rates, output speed, and time to first token by device, agent, and model. Explore hourly, daily, and weekly trends, yearly heatmaps, model rankings, and hourly summaries.
+- **Sessions.** Explore cumulative session usage, activity patterns, agent and model distributions, session rankings, and recent sessions. Authorize session reading in Magpie to view native session titles, active time, and project counts for preset periods.
+- **Context.** Analyze input and output tokens, cache hit rates, reasoning tokens, context compression, and sample coverage by agent.
+
+## ✨ Highlights
+
+- **Centralized management.** Configure the same plugin as a hub or source on different devices, register devices with enrollment codes, and manage collection and sync from the hub.
+- **Flexible filtering.** Choose today, the last 24 hours, 7 days, 30 days, 90 days, all time, or a custom range aligned to full hours.
+- **Automatic sync.** Import available usage history on first connection and resume synchronization when connectivity is restored.
+- **Native usage metrics.** Token totals include uncached input, output, and cache reads and writes. Costs use Magpie's estimates for priced usage.
+- **Native experience.** Follows Magpie's light and dark themes and supports English, Simplified Chinese, Traditional Chinese, Japanese, and German.
+
+## 🚀 Getting Started
+
+Install the same plugin on the hub and source devices.
 
 ```sh
-magpie plugin add npm:magpie-usage-hub@preview
+magpie plugin add npm:magpie-usage-hub
 ```
 
-1. 在用来查看看板的设备上打开 Magpie Web，从插件列表打开 Magpie Usage Hub，选择「中心」。填写来源设备可访问的私网监听 IP 和允许上报的范围，监听端口可自动选择或手动指定。
-2. 在中心看板点击「添加设备」，登记来源设备并复制接入码。
-3. 在来源设备的 Magpie 客户端或 Web 中打开插件，选择「来源」，粘贴接入码。核对中心地址后点击「保存并连接」。
-4. 首次接入时，回到中心批准接入并确认创建账本。历史同步完成后，就可以在中心看板按设备查看用量。
+1. Open the plugin in Magpie Web on the hub device, choose **Hub**, configure the private listen IP, port, and allowed source networks, then save the hub settings.
+2. Open **Source management**, select **Add device**, register a source device, and copy its enrollment code.
+3. Open the plugin in the Magpie client or Web on the source device, choose **Source**, paste the enrollment code, and select **Save and connect**.
+4. Approve the device on the hub and confirm ledger creation on first use to start syncing and viewing usage.
 
-也可以只在一台设备上使用。在中心的「来源管理」中选择「启用中心本机采集」，确认后即可在看板查看这台设备的用量。
+For a single-device setup, leave **Listen IP** blank, save the hub settings, and select **Enable local collection** in Source management.
 
-## 数据范围与隐私
+## 🔒 Data & Privacy
 
-每台来源设备在本机按小时、agent 和公开模型汇总用量，再向你配置的中心发送统计数据。私有模型与 agent 标签归入 `other`（其他），会话采用匿名摘要。设备运行情况使用容量、供应商数量和模型数量等数值，供应商数量由本机模型目录的非空归属字段去重计数。供应商身份、账号、额度、积分、原始请求和会话内容保留在本机。
+Source devices aggregate usage locally and send statistics to the configured hub. Private model and agent labels are grouped as Other. Raw requests, original session identifiers, conversation contents, and provider account information remain on the device.
 
-如需查看活跃时长和项目数，可在各设备的 Magpie 会话读取设置中授权相应的 agent。来源按本地日期生成周期数值，中心汇总日期匹配的设备，项目数直接相加。选择全部 agent，并查询今天、近 7 天、近 30 天、90 天或全部时间时，会话页会显示相应数值及采样覆盖设备数。
+Session titles, active time, and project counts follow the session-reading permissions in Magpie on each device. Titles may include a summary of the first user message, so grant access as needed. Synced titles for revoked permissions are cleared on a subsequent sampling and sync cycle.
 
-看板界面跟随 Magpie 的语言设置。
-
-## 版本升级
-
-从旧预览版升级到 2.0.0 时，插件会自动重建用量库。设备登记、接入凭据和已暂停的设备状态均会保留。两端升级后，已启用的设备会自动重新上报本机仍可读取的历史。**只保存在旧插件库中的历史会被清除。** 如需留存，请在升级前停止写入并备份插件状态目录。
-
-中心和来源可以运行不同的插件版本。上报协议兼容时正常同步；如果出现更新提示，请升级提示中指定的一端，后台会自动重新连接。
-
-各版本的功能更新见[版本更新记录](CHANGELOG.md)。
+[Changelog](CHANGELOG.md)

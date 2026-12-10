@@ -73,16 +73,16 @@ test('the authenticated center gates checkpoint, page and recovery by protocol b
 
     const legacy = await expectFailure(request(checkpoint, key), 409, 'source_update_required')
     expect(legacy.headers.get(minHeader)).toBe('2')
-    expect(legacy.headers.get(maxHeader)).toBe('2')
+    expect(legacy.headers.get(maxHeader)).toBe('3')
     expect(legacy.headers.get(selectedHeader)).toBeNull()
-    await expectFailure(request(checkpoint, otherKey, range(3, 4)), 409, 'center_update_required')
+    await expectFailure(request(checkpoint, otherKey, range(4, 5)), 409, 'center_update_required')
     expect(issues).toEqual(new Map([[source.id, 'source_update_required'], [other.id, 'center_update_required']]))
     await expectFailure(request(checkpoint, key, { [minHeader]: '2' }), 400, 'invalid_reporting_protocol')
 
     for (const path of [pages, recovery]) {
       await expectFailure(request(path, null, version(1), '{'), 401, 'report_key_invalid')
       await expectFailure(request(path, key, {}, '{'), 409, 'source_update_required')
-      await expectFailure(request(path, otherKey, version(3), '{'), 409, 'center_update_required')
+      await expectFailure(request(path, otherKey, version(4), '{'), 409, 'center_update_required')
       await expectFailure(request(path, key, { [selectedHeader]: '2, 2' }, '{'), 400, 'invalid_reporting_protocol')
     }
     expect(ledger.checkpoint(source.id)).toEqual(initial)
@@ -91,7 +91,7 @@ test('the authenticated center gates checkpoint, page and recovery by protocol b
 
     const current = await request(checkpoint, key, range(1, 3))
     expect(current.status).toBe(200)
-    expect(current.headers.get(selectedHeader)).toBe('2')
+    expect(current.headers.get(selectedHeader)).toBe('3')
     expect(await current.json()).toEqual(initial)
     expect(issues).toEqual(new Map([[other.id, 'center_update_required']]))
     expect(ledger.getSources().find(item => item.id === source.id)?.lastSeenAt).not.toBeNull()
@@ -99,6 +99,8 @@ test('the authenticated center gates checkpoint, page and recovery by protocol b
       const invalid = await expectFailure(request(path, key, version(2), '{'), 400, 'invalid_source')
       expect(invalid.headers.get(selectedHeader)).toBe('2')
     }
+    const named = { ...pageAt(initial), sessionTitles: [{ sessionKey: 'd'.repeat(64), title: 'Fixture' }] }
+    await expectFailure(request(pages, key, version(2), JSON.stringify(named)), 400, 'invalid_page')
     const committed = await request(pages, key, version(2), JSON.stringify(pageAt(initial)))
     expect(committed.status).toBe(200)
     expect(committed.headers.get(selectedHeader)).toBe('2')
@@ -132,7 +134,7 @@ test('the source confirms the checkpoint shape, protocol and identity before ope
     if (request.method === 'POST') posts += 1
     expect(request.headers.get('authorization')).toBe(`Bearer ${key}`)
     expect(request.headers.get(minHeader)).toBe('2')
-    expect(request.headers.get(maxHeader)).toBe('2')
+    expect(request.headers.get(maxHeader)).toBe('3')
     return respond()
   } })
   const native = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch() {
@@ -149,11 +151,11 @@ test('the source confirms the checkpoint shape, protocol and identity before ope
     await expect(cycle()).rejects.toMatchObject({ code: 'invalid_center_response' })
     respond = () => Response.json({ cursor: checkpoint.cursor })
     await expect(cycle()).rejects.toMatchObject({ code: 'invalid_checkpoint' })
-    respond = () => Response.json(checkpoint, { headers: { ...range(3, 4), ...version(3) } })
+    respond = () => Response.json(checkpoint, { headers: { ...range(4, 5), ...version(4) } })
     await expect(cycle()).rejects.toMatchObject({ code: 'source_update_required' })
     respond = () => Response.json(checkpoint, { headers: { ...compatible, [selectedHeader]: 'bogus' } })
     await expect(cycle()).rejects.toMatchObject({ code: 'invalid_reporting_protocol' })
-    respond = () => Response.json(checkpoint, { headers: { ...range(1, 3), ...version(3) } })
+    respond = () => Response.json(checkpoint, { headers: { ...range(1, 3), ...version(2) } })
     await expect(cycle()).rejects.toMatchObject({ code: 'invalid_reporting_protocol' })
     respond = () => Response.json(checkpoint, { headers: range(2, 2) })
     await expect(cycle()).rejects.toMatchObject({ code: 'invalid_reporting_protocol' })
@@ -208,10 +210,12 @@ test('a page receipt or recovery response must echo the selected version', async
   try {
     const target = openReportingTarget(center.url, key, 1_000)
     expect(await target.checkpoint()).toEqual(checkpoint)
+    expect(target.supportsSessionTitles).toBe(false)
+    await expect(target.commit({ ...page, sessionTitles: [] })).rejects.toMatchObject({ code: 'center_update_required' })
     await expect(target.commit(page)).rejects.toMatchObject({ code: 'center_update_required' })
     await expect(target.recover(report)).rejects.toMatchObject({ code: 'invalid_reporting_protocol' })
     expect(await target.checkpoint()).toEqual(checkpoint)
-    responseVersion = version(3)
+    responseVersion = version(4)
     await expect(target.recover(report)).rejects.toMatchObject({ code: 'source_update_required' })
     responseVersion = version(2)
     expect(await target.checkpoint()).toEqual(checkpoint)

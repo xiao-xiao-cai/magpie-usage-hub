@@ -12,11 +12,15 @@ function readChange(value: unknown) {
   return { rowKey: createHash('sha256').update(value.id).digest('hex'), seq: value.seq }
 }
 
+export function deriveSessionKey(secret: string, agent: string, id: string) {
+  return createHmac('sha256', secret).update(JSON.stringify([agent, id])).digest('hex')
+}
+
 function sessionKey(row: Record<string, unknown>, secret: string, agent: string) {
   const ids = isRecord(row.original_ids) ? row.original_ids : {}
   const id = [ids.native_session_id, row.native_session, ids.session_id, row.session].find(value =>
     typeof value === 'string' && value.length > 0 && value.length <= 1024)
-  return id === undefined ? null : createHmac('sha256', secret).update(JSON.stringify([agent, id])).digest('hex')
+  return typeof id === 'string' ? deriveSessionKey(secret, agent, id) : null
 }
 
 function optionalCount(value: unknown) {

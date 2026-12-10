@@ -5,8 +5,8 @@
           <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3"/></svg>
         </button>
       </header>
-      <div class="panel config-card">
-        <p id="notice" class="config-card-body status-text" role="status" data-tone="pending" data-t="Loading background status…">Loading background status…</p>
+      <div id="runtime-card" class="panel config-card" hidden>
+        <p id="notice" class="config-card-body status-text" role="status"></p>
         <div id="status" hidden>
           <dl class="config-rows">
             <div class="config-row"><dt data-t="Runtime status">Runtime status</dt><dd id="phase" class="status-text"></dd></div>
@@ -28,7 +28,7 @@
     <section id="source-diagnostics" class="config-group" aria-labelledby="source-diagnostics-title" hidden>
       <header class="config-group-head"><h2 id="source-diagnostics-title" class="group-label" data-t="Remote source sync">Remote source sync</h2></header>
       <p id="source-diagnostics-notice" class="status-text" role="status"></p>
-      <div id="source-diagnostics-list" class="panel list-panel"></div>
+      <div id="source-diagnostics-list" class="panel list-panel" hidden></div>
     </section>
     <section id="collector" class="config-group" aria-labelledby="collector-heading" hidden>
       <header class="config-group-head"><h2 id="collector-heading" class="group-label" data-t="Local collection on hub">Local collection on hub</h2></header>

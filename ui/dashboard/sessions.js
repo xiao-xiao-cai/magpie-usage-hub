@@ -71,7 +71,9 @@ const sessionsPage = (() => {
     const [agent, icon] = groupIdentity('agents', item.agent)
     const identity = element('div', undefined, 'stat-identity')
     const models = item.models.map(model => groupIdentity('models', model)[0])
-    identity.append(element('strong', t('Anonymous session'), 'stat-name'), element('small', [device ? sourceName(device) : '', agent, ...models].filter(Boolean).join(' · ')))
+    const title = element('strong', item.title || t('Untitled session'), 'stat-name')
+    if (item.title) title.title = item.title
+    identity.append(title, element('small', [device ? sourceName(device) : '', agent, ...models].filter(Boolean).join(' · ')))
     const times = item.first === item.last ? timeFormats.full.format(Date.parse(item.last)) : formatRange(item.first, item.last)
     identity.append(element('small', times))
     row.append(brandIcon(icon), identity)
@@ -117,5 +119,19 @@ const sessionsPage = (() => {
       : [element('li', t('No sessions in this period'), 'section-empty')]))
   }
 
-  return { render, renderRows }
+  function renderLoading() {
+    byId('session-strip').replaceChildren(...Array.from({ length: 6 }, () => {
+      const tile = element('div', undefined, 'kpi loading-kpi')
+      tile.append(skeleton('sk-number'), skeleton('sk-label'))
+      return tile
+    }))
+    byId('rows-table').hidden = false
+    byId('detail-rows').replaceChildren(...Array.from({ length: 4 }, () => {
+      const row = element('li', undefined, 'sess-sk')
+      row.append(skeleton('sk-title'), skeleton('sk-line short'))
+      return row
+    }))
+  }
+
+  return { render, renderLoading, renderRows }
 })()

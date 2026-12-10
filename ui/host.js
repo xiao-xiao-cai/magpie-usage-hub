@@ -112,6 +112,7 @@
     if (!receivedTheme) paint(theme)
     if (!receivedLanguage) window.usageHubLocale.fromHost(theme?.lang)
     if (!receivedVisibility) setVisible(theme?.visible)
+    document.documentElement.hidden = false
     if (dashboard && theme?.visible !== false) void readUsageDisplay()
   }).catch(() => {})
 })()

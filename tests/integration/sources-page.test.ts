@@ -32,6 +32,8 @@ class Control extends EventTarget {
   children: Control[] = []
   attributes = new Map<string, string>()
   dataset: Record<string, string> = {}
+  classes = new Set<string>()
+  classList = { add: (name: string) => this.classes.add(name), remove: (name: string) => this.classes.delete(name), contains: (name: string) => this.classes.has(name) }
   style = { setProperty() {} }
   append(...children: Control[]) { this.children.push(...children); for (const child of children) child.parentElement = this }
   prepend(child: Control) { this.children.unshift(child); child.parentElement = this }
@@ -45,7 +47,7 @@ class Control extends EventTarget {
   close() { this.open = false; this.dispatchEvent(new Event('close')) }
 }
 
-function harness(sources: object[] = [source], hash = '', mode = 'sources') {
+function harness(sources: object[] = [source], hash = '', mode = 'sources', initialRead?: Promise<void>, accepting = true) {
   const controls = new Map<string, Control>()
   const requests: { path: string; init: RequestInit }[] = []
   const replies: (() => Promise<Response>)[] = []
@@ -88,7 +90,11 @@ function harness(sources: object[] = [source], hash = '', mode = 'sources') {
     waitForService() {},
   }
   const runtime = { schema: 'magpie-usage-hub/status-v1', role: 'center', phase: 'ready', collectorPhase: 'ready' }
-  reply({ revision: revisionOne, sources })
+  control('sources-card').hidden = true
+  replies.push(async () => {
+    await initialRead
+    return Response.json({ ledger: 'ready', accepting, ...(!accepting ? { receiverStatus: 'disabled' } : {}), revision: revisionOne, sources })
+  })
   const document = Object.assign(new EventTarget(), { documentElement: {}, getElementById: control, querySelector: () => ({ content: adminToken }),
     execCommand: (command: string) => command === 'copy',
     createElement: () => new Control(), hidden: false,
@@ -105,7 +111,7 @@ function harness(sources: object[] = [source], hash = '', mode = 'sources') {
       if (!next) throw new Error('fixture_response_missing')
       return next()
     },
-    AbortController, AbortSignal, Event, Intl, URL, URLSearchParams, crypto,
+    AbortController, AbortSignal, Event, Intl, URL, URLSearchParams, crypto, performance, setTimeout, clearTimeout,
     setInterval(callback: () => void) { onPoll = callback; return 1 },
     clearInterval(timer?: number) { if (timer) onPoll = undefined },
   })
@@ -144,6 +150,46 @@ function facts(control: Control) {
 }
 
 describe('native source management page', () => {
+  test('an add-device deep link waits for an active receiver while local management stays available', async () => {
+    const ui = harness([source], '#add', 'sources', undefined, false)
+    await Bun.sleep(0)
+    expect(ui.control('editor').hidden).toBe(true)
+    expect(ui.control('add-source').disabled).toBe(true)
+    expect(ui.control('local-collection').disabled).toBe(false)
+    expect(ui.control('source-settings-link').hidden).toBe(false)
+    expect(ui.location.hash).toBe('#view=sources')
+    ui.reply({ revision: revisionOne, sources: [source], accepting: true, receiverStatus: 'listening' })
+    ui.click('refresh-sources')
+    await Bun.sleep(0)
+    expect(ui.control('add-source').disabled).toBe(false)
+    ui.click('add-source')
+    fillDevice(ui)
+    ui.reply({ revision: revisionOne, sources: [source], accepting: false, receiverStatus: 'unavailable' })
+    ui.click('refresh-editor')
+    await Bun.sleep(0)
+    expect(ui.control('source-name').value.trim()).toBe(source.name)
+    expect(ui.control('save-source').disabled).toBe(true)
+  })
+  test('delays first source loading and keeps the same rows during refresh', async () => {
+    const first = Promise.withResolvers<void>()
+    const ui = harness([source], '', 'sources', first.promise)
+    expect(ui.control('sources-card').hidden).toBe(true)
+    expect(ui.control('sources-notice').textContent).toBe('')
+    await Bun.sleep(220)
+    expect(ui.control('sources-card').hidden).toBe(false)
+    expect(ui.control('refresh-sources').classList.contains('reading')).toBe(true)
+    first.resolve()
+    await Bun.sleep(160)
+    const row = ui.control('sources-rows').children[0]
+    expect(row).toBeDefined()
+    expect(ui.control('sources-notice').textContent).toBe('')
+    ui.reply({ revision: revisionOne, sources: [source] })
+    ui.click('refresh-sources')
+    await Bun.sleep(0)
+    expect(ui.control('sources-rows').children[0]).toBe(row)
+    expect(ui.control('refresh-sources').classList.contains('reading')).toBe(false)
+  })
+
   test('registers a named source and copies a one-time enrollment code', async () => {
     const ui = harness([])
     await Bun.sleep(0)

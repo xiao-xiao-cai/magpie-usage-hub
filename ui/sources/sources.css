@@ -31,9 +31,6 @@
   padding: 0;
   margin: 0;
 }
-.source-guide-body { padding-inline: 2px; color: var(--fg-2); font-size: var(--text-control); }
-.source-guide-body ol { padding-inline-start: 18px; margin: 0 0 8px; }
-.source-guide-body li + li { margin-block-start: 4px; }
 .source-guide-links { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; }
 #source-feedback { overflow-wrap: anywhere; }
 #source-feedback:not(:has(.notice:not(:empty), #revision-review:not([hidden]))) { display: none; }
