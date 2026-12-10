@@ -22,6 +22,7 @@ type PageOptions = {
   pageServiceLink(service: unknown, current: string): string
   desktopEntryLink(value: string | null): string
   desktopSourceLink(current: string, port?: unknown): string
+  servicePageLink(current: string, view: string, choosing?: boolean): string
   settingsView(saved: Options): Options
   settingsPatch(draft: Options): Options
   sourcePatch(enrollmentFile: string, requestTimeoutSec?: number): Options
@@ -82,7 +83,9 @@ async function settingsPage(initialRead?: Promise<void>, mode = 'static') {
     if (!controls.has(id)) controls.set(id, new Control())
     return controls.get(id)!
   }
-  let stored: typeof original = mode === 'setup' ? {} as typeof original : structuredClone(original)
+  let stored: typeof original = mode === 'setup' ? {} as typeof original : mode === 'desktop-setup'
+    ? { ...structuredClone(original), role: 'source', source: { enrollmentFile }, servicePort: 3507 } as typeof original
+    : structuredClone(original)
   const writes: Options[] = []
   const writeTimes: number[] = []
   let beforeWrite: (() => Promise<unknown>) | undefined
@@ -98,7 +101,9 @@ async function settingsPage(initialRead?: Promise<void>, mode = 'static') {
   let receiverStatus = 'disabled'
   let onPoll: (() => void) | undefined
   let enter: (() => void) | undefined
-  const location = { href: mode === 'setup' ? `${service}?view=center-setup` : mode === 'config' ? `${service}configuration/#view=settings` : `https://usage.example.com/plugins/fixture/settings.html?${back}`,
+  const desktop = page.desktopSourceLink(`http://wails.localhost/_magpie/plugin/${'a'.repeat(32)}/index.html`, 3507)
+  const location = { href: mode === 'desktop-setup' ? page.servicePageLink(desktop, 'center-setup')
+    : mode === 'setup' ? `${service}?view=center-setup` : mode === 'config' ? `${service}configuration/#view=settings` : `https://usage.example.com/plugins/fixture/settings.html?${back}`,
     assign: (url: string) => navigations.push(url), replace: (url: string) => navigations.push(url) }
   const bridge = {
     async get() { await beforeRead?.(); return { ...stored } },
@@ -107,9 +112,11 @@ async function settingsPage(initialRead?: Promise<void>, mode = 'static') {
   runInNewContext(`${localization}\n;${configuration}`, {
     navigator,
     usageHubOptions: { ...page, async serviceStatus() { return { schema: 'magpie-usage-hub/status-v1', role: 'center', phase: 'ready', ready: true,
+      loadedRevision: adopted ? stored.configRevision : null,
       appliedRevision: adopted ? stored.configRevision : null, receiverStatus } } },
     location,
-    document: { documentElement: {}, body: { hasAttribute: () => mode === 'setup' }, addEventListener() {}, getElementById: control, createElement: () => new Control() },
+    document: { documentElement: {}, body: { hasAttribute: (name: string) => name === 'data-center-setup-service' && ['setup', 'desktop-setup'].includes(mode)
+      || name === 'data-desktop-service' && mode === 'desktop-setup' }, addEventListener() {}, getElementById: control, createElement: () => new Control() },
     window: {
       location,
       magpie: { service, ready: Promise.resolve({ lang: 'zh' }), options: bridge },
@@ -255,12 +262,26 @@ describe('plugin Options page', () => {
         expect(target.origin).toBe(`http://127.0.0.1:${expected}`)
         expect(target.search).toBe('?view=source-desktop')
         expect(page.desktopEntryLink(new URLSearchParams(target.hash.slice(1)).get('entry'))).toBe(entry)
+        const center = new URL(page.servicePageLink(target.href, 'center-setup'))
+        expect(center.origin).toBe(target.origin)
+        expect(center.search).toBe('?view=center-setup-desktop')
+        const choice = new URL(page.servicePageLink(center.href, 'source', true))
+        expect(choice.origin).toBe(target.origin)
+        expect(new URLSearchParams(choice.hash.slice(1)).get('role')).toBe('choose')
+        expect(page.servicePageLink(choice.href, 'source')).toBe(target.href)
       }
     }
     for (const entry of ['https://example.org', 'https://wails.localhost', 'http://127.0.0.1:3498', 'http://wails.localhost:80@elsewhere.example']) {
       expect(page.desktopSourceLink(`${entry}/_magpie/plugin/${'a'.repeat(32)}/index.html`, 3507)).toBe('')
     }
     expect(page.desktopEntryLink('http://wails.localhost/api/settings')).toBe('')
+    expect(page.servicePageLink('https://example.org/?view=source-desktop', 'center-setup')).toBe('')
+    expect(page.servicePageLink('http://127.0.0.1:3507/?view=source-desktop', 'center-setup')).toBe('')
+    const service = 'https://usage.example.com/plugins/fixture/_magpie/service/'
+    const choice = page.servicePageLink(`${service}configuration/#view=settings`, 'source', true)
+    expect(choice).toBe(`${service}?view=source#role=choose`)
+    expect(page.servicePageLink(choice, 'source')).toBe(`${service}?view=source`)
+    expect(page.servicePageLink(choice, 'center-setup')).toBe(`${service}?view=center-setup`)
   })
 
   test('uses the native parent bridge for source settings and theme after service navigation', async () => {
@@ -278,7 +299,7 @@ describe('plugin Options page', () => {
       })
       runInNewContext(script, {
         URL, URLSearchParams, location, window, Event, performance,
-        document: { body: { hasAttribute: (name: string) => name === 'data-source-desktop', matches: () => true },
+        document: { body: { hasAttribute: (name: string) => name === 'data-desktop-service', matches: () => true },
           documentElement: root, getElementById: () => null },
         setTimeout, clearTimeout,
       })
@@ -310,10 +331,11 @@ describe('plugin Options page', () => {
     }
   })
 
-  test('opens the desktop source page, confirms enrollment and preserves settings across update requirements', async () => {
+  test('shares role selection, source adoption and enrollment recovery across desktop and Web service pages', async () => {
     const script = readFileSync(new URL('../../page/entry.js', import.meta.url), 'utf8')
     const entry = `http://wails.localhost/_magpie/plugin/${'a'.repeat(32)}/index.html`
-    const target = page.desktopSourceLink(entry, 3507)
+    const desktopTarget = page.desktopSourceLink(entry, 3507)
+    const webTarget = 'https://usage.example.com/plugins/fixture/_magpie/service/?view=source'
     class Control extends EventTarget {
       hidden = true
       disabled = false
@@ -329,7 +351,16 @@ describe('plugin Options page', () => {
       setAttribute(name: string, value: string) { this.attributes.set(name, value) }
       removeAttribute(name: string) { this.attributes.delete(name) }
     }
-    for (const [desktop, slowReady, timedOut] of [[false, false, false], [false, true, false], [false, true, true], [true, false, false]] as const) {
+    for (const [mode, slowReady, timedOut, centerChoice] of [
+      ['native', false, false, false], ['native', true, false, false], ['native', true, true, false],
+      ['desktop', false, false, false], ['web', false, false, false],
+      ['desktop', false, false, true], ['web', false, false, true],
+      ['first-desktop', false, false, false], ['first-web', false, false, false],
+    ] as const) {
+      const hosted = mode === 'desktop' || mode === 'web'
+      const firstSetup = mode === 'first-desktop' || mode === 'first-web'
+      const target = mode === 'web' || mode === 'first-web' ? webTarget : desktopTarget
+      const native = mode === 'first-web' ? new URL('../../index.html', webTarget).href : entry
       const controls = new Map<string, Control>()
       function control(id: string) {
         if (!controls.has(id)) controls.set(id, new Control())
@@ -337,9 +368,22 @@ describe('plugin Options page', () => {
       }
       const navigations: string[] = []
       const reportHistory: string[] = []
-      const location = Object.assign(new URL(desktop ? target : entry), { replace(url: string) { navigations.push(url) } })
+      const location = Object.assign(new URL(hosted ? centerChoice ? page.servicePageLink(target, 'source', true) : target : native), {
+        replace(url: string) {
+          const next = new URL(url, location.href)
+          if (next.origin === location.origin && next.pathname === location.pathname && next.search === location.search && next.hash !== location.hash) {
+            location.hash = next.hash
+            queueMicrotask(() => window.dispatchEvent(new Event('hashchange')))
+          } else navigations.push(url)
+        },
+        assign(url: string) { navigations.push(url) },
+      })
       let stored: Options = { schema: 2, role: 'source', enabled: true, servicePort: 3507, configRevision: revisionOne, source: {} }
+      if (centerChoice) stored = { ...stored, role: 'center', center: settings }
+      if (firstSetup) stored = { servicePort: 3507 }
       let restarting = false
+      let starting = hosted && !centerChoice
+      let enrollmentRequests = 0
       let enrollmentError = ''
       let failure: { stage: string; code: string } | null = null
       let applied = true
@@ -360,20 +404,27 @@ describe('plugin Options page', () => {
           },
           date: (opts: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en', opts),
         },
-        usageHubOptions: page, magpie: { service: '', ready: ready.promise, options: bridge },
+        usageHubOptions: { ...page, async serviceStatus() { return { schema: 'magpie-usage-hub/status-v1', role: 'center', phase: 'ready', ready: true,
+          appliedRevision: stored.configRevision, ledgerPresent: false, failure: null } } }, magpie: {
+          service: mode === 'first-web' ? new URL('./', webTarget).href : '', ready: ready.promise, options: bridge,
+        },
         usageHubHost: { connected: true, getOptions: bridge.get, setOptions: bridge.set, visible: true },
       })
       runInNewContext(script, {
-        window, location, document: { body: { hasAttribute: () => desktop }, getElementById: control,
+        window, location, document: { body: { hasAttribute: (name: string) => name === 'data-source-service' && hosted || name === 'data-desktop-service' && mode === 'desktop' }, getElementById: control,
           querySelector: () => ({ content: 'e'.repeat(64) }) },
         Event, URL, URLSearchParams, AbortController, AbortSignal, performance,
+        FormData: class { get() { return centerChoice ? 'source' : 'center' } },
         setInterval() {}, setTimeout(callback: () => void) { queueMicrotask(callback); return 1 }, clearTimeout() {},
         async fetch(url: URL) {
-          if (url.pathname === '/api/source-enrollment' || url.pathname === '/api/source-enrollment/preview') {
+          if (url.pathname.endsWith('/api/source-enrollment') || url.pathname.endsWith('/api/source-enrollment/preview')) {
+            enrollmentRequests++
             if (enrollmentError) return Response.json({ error: { code: enrollmentError } }, { status: 409 })
             return Response.json(url.pathname.endsWith('/preview') ? { centerAddress: 'http://192.168.0.100:3494' } : { enrollmentFile })
           }
           if (restarting) { restarting = false; return new Response(null, { status: 503 }) }
+          if (starting) return Response.json({ role: 'source', loadedRevision: stored.configRevision, appliedRevision: null,
+            phase: 'waiting_lock', failure: null })
           return Response.json({ role: 'source', loadedRevision: stored.configRevision, appliedRevision: applied ? stored.configRevision : null,
             phase: applied ? 'ready' : 'blocked', collectorPhase: failure ? 'blocked' : 'ready', failure,
             centerAddress: 'http://192.168.0.100:3494', lastSyncedAt: '2026-12-08T00:00:00Z' })
@@ -397,14 +448,62 @@ describe('plugin Options page', () => {
         await Bun.sleep(160)
       }
       await Bun.sleep(0)
-      if (!desktop) {
+      if (firstSetup) {
+        expect(control('role-panel').hidden).toBe(false)
+        expect(control('cancel-role').hidden).toBe(true)
+        control('role-form').dispatchEvent(new Event('submit', { cancelable: true }))
+        expect(navigations).toEqual([page.servicePageLink(target, 'center-setup')])
+        expect(writes).toHaveLength(0)
+        continue
+      }
+      if (!hosted) {
         expect(navigations).toEqual([target])
         if (!slowReady) expect(control('loading-message').hidden).toBe(true)
         continue
       }
+      if (centerChoice) {
+        expect(control('role-panel').hidden).toBe(false)
+        expect(control('cancel-role').href).toBe(page.servicePageLink(target, 'center-setup'))
+        control('role-form').dispatchEvent(new Event('submit', { cancelable: true }))
+        await Bun.sleep(0)
+        expect(writes).toHaveLength(1)
+        expect(stored).toMatchObject({ role: 'source', center: settings })
+        expect(location.href).toBe(target)
+        expect(navigations).toEqual([])
+        expect(control('source-panel').hidden).toBe(false)
+        expect(control('source-report-state').textContent).toBe('Synced')
+        expect(reportHistory).not.toContain('Status unavailable')
+        continue
+      }
       expect(control('source-panel').hidden).toBe(false)
       expect(control('source-enrollment-row').hidden).toBe(false)
-      expect(control('source-role-link').href).toBe(`${entry}?role=choose`)
+      const choice = new URL(page.servicePageLink(target, 'source', true))
+      expect(control('source-role-link').href).toBe(choice.href)
+      location.hash = choice.hash
+      window.dispatchEvent(new Event('hashchange'))
+      expect(control('role-panel').hidden).toBe(false)
+      expect(control('source-panel').hidden).toBe(true)
+      expect(control('cancel-role').href).toBe(target)
+      control('role-form').dispatchEvent(new Event('submit', { cancelable: true }))
+      expect(navigations).toEqual([page.servicePageLink(target, 'center-setup')])
+      navigations.length = 0
+      location.hash = new URL(target).hash
+      window.dispatchEvent(new Event('hashchange'))
+      await Bun.sleep(0)
+      expect(control('source-panel').hidden).toBe(false)
+      expect(control('source-report-state').textContent).toBe('Waiting for the previous host to hand over')
+      expect(control('save-source').disabled).toBe(true)
+      control('enrollment-code').value = 'muh1.fixture'
+      control('enrollment-code').dispatchEvent(new Event('input'))
+      control('source-form').dispatchEvent(new Event('submit', { cancelable: true }))
+      await Bun.sleep(0)
+      expect(enrollmentRequests).toBe(0)
+      expect(control('enrollment-code').value).toBe('muh1.fixture')
+      starting = false
+      control('refresh-source-config').dispatchEvent(new Event('click'))
+      await Bun.sleep(0)
+      expect(control('save-source').disabled).toBe(false)
+      expect(control('enrollment-code').value).toBe('muh1.fixture')
       control('enrollment-code').value = 'invalid'
       control('source-form').dispatchEvent(new Event('submit', { cancelable: true }))
       expect(control('source-feedback').textContent).toBe(invalidCodeMessage)
@@ -676,7 +775,7 @@ describe('plugin Options page', () => {
   test('shows the continuation only for saved and adopted settings, including a local-only center', async () => {
     const ui = await settingsPage(undefined, 'config')
     expect(ui.control('device-role-group').hidden).toBe(false)
-    expect(ui.control('change-role').href).toContain('index.html?role=choose')
+    expect(ui.control('change-role').href).toContain('?view=source#role=choose')
     expect(ui.control('continue-to-sources').hidden).toBe(false)
     expect(ui.control('settings-receiver-status').textContent).toBe('已停用')
     ui.edit('requestTimeoutSec', '40')
@@ -713,6 +812,32 @@ describe('plugin Options page', () => {
     ui.adopt(true)
     await Bun.sleep(0)
     expect(ui.navigations).toEqual(['https://usage.example.com/plugins/fixture/_magpie/service/configuration/#view=settings'])
+  })
+
+  test('desktop center setup stays on its service through role adoption and preserves source settings', async () => {
+    const ui = await settingsPage(undefined, 'desktop-setup')
+    const entry = `http://wails.localhost/_magpie/plugin/${'a'.repeat(32)}/index.html`
+    const source = page.desktopSourceLink(entry, 3507)
+    const choice = page.servicePageLink(source, 'source', true)
+    expect(ui.control('center-setup-back').href).toBe(choice)
+    expect(ui.control('device-role-group').hidden).toBe(true)
+    ui.adopt(false)
+    ui.edit('requestTimeoutSec', '31')
+    ui.save()
+    await Bun.sleep(0)
+    expect(ui.stored).toMatchObject({ role: 'center', servicePort: 3507, source: { enrollmentFile }, center: { requestTimeoutSec: 31 } })
+    expect(ui.navigations).toEqual([])
+    expect(ui.control('settings-runtime').textContent).toBe('等待配置生效')
+    expect(ui.control('device-role-group').hidden).toBe(true)
+    expect(ui.control('center-setup-back').hidden).toBe(false)
+    ui.adopt(true)
+    await Bun.sleep(0)
+    expect(ui.navigations).toEqual([])
+    expect(ui.control('settings-runtime').textContent).toBe('配置已生效')
+    expect(ui.control('center-setup-back').hidden).toBe(true)
+    expect(ui.control('device-role-group').hidden).toBe(false)
+    expect(ui.control('desktop-center-hint').hidden).toBe(false)
+    expect(ui.control('change-role').href).toBe(choice)
   })
 
   test('prompts before leaving a dirty settings form and handles all three decisions', async () => {

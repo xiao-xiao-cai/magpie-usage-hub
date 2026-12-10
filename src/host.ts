@@ -40,6 +40,7 @@ async function resolveStateDirectory(directory: string): Promise<string> {
 
 export async function acquireGatewayLock(
   stateDirectory: string, gateway: URL, timeoutMs: number, diagnostics: Diagnostics,
+  onGatewayVerified?: () => void,
 ) {
   let directory: string | undefined
   const hostAddress = process.env.MAGPIE_ADDR
@@ -50,6 +51,9 @@ export async function acquireGatewayLock(
       try {
         diagnostics.update({ lastAttemptAt: new Date().toISOString() })
         await checkGatewayOwner(ownerGateway, timeoutMs)
+        // The verified host can publish startup status while waiting for the role lock.
+        onGatewayVerified?.()
+        onGatewayVerified = undefined
         break
       } catch (error) {
         await waitForRetry(error, failures, diagnostics)

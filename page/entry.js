@@ -15,10 +15,10 @@
   const refresh = element('refresh-source-config')
   const reportState = element('source-report-state')
   const servicePage = document.body.hasAttribute('data-source-service')
-  const desktopPage = document.body.hasAttribute('data-source-desktop')
   const pageToken = document.querySelector('meta[name="usage-enrollment-token"]')?.content
-  const entryPage = desktopPage ? options.desktopEntryLink(new URLSearchParams(location.hash.slice(1)).get('entry'))
-    : servicePage ? '../../index.html' : 'index.html'
+  const entryPage = servicePage ? options.servicePageLink(location.href, 'source') : 'index.html'
+  const centerPage = servicePage ? options.servicePageLink(location.href, 'center-setup') : ''
+  const roleChoicePage = servicePage ? options.servicePageLink(location.href, 'source', true) : `${entryPage}?role=choose`
   // The role save may have happened in the previous iframe document less than a second ago.
   const firstSourceWriteAt = performance.now() + 1000
   const enrollmentMessages = {
@@ -27,6 +27,7 @@
     enrollment_forbidden: 'The hub rejected enrollment. Check that the source is enabled and its network is allowed.',
     enrollment_center_unreachable: 'Could not connect to the hub. Check its receiving address and the source network.',
     enrollment_session_expired: 'The page connection has expired. Reopen source setup and try again.',
+    source_starting: 'Waiting for settings to take effect',
     enrollment_busy: 'Another enrollment is in progress. Try again shortly.',
     enrollment_storage_unavailable: 'Could not save local enrollment settings. Check permissions for the Magpie configuration directory.',
     source_update_required: 'The reporting protocol is incompatible. Keep the existing settings and update Usage Hub on the source device.',
@@ -48,12 +49,15 @@
   let statusReading = false
   let settingsReading = false
   let statusExpired = false
+  let sourceConfigReady = false
+  let nextStatusAt = 0
   let warningPending = false
   let sessionBusy = true
   let savePending = false
+  let waitingForRoleAdoption = false
 
   function updateControls() {
-    save.disabled = sessionBusy || warningPending || savePending
+    save.disabled = !sourceConfigReady || sessionBusy || warningPending || savePending
     continueRole.disabled = !saved || sessionBusy || warningPending
     localText(continueRole, () => t(savePending ? 'Read again' : 'Continue'))
     for (const radio of roleChoices) {
@@ -71,6 +75,13 @@
   function message(id, value) {
     text(id, value)
     element(id).hidden = !value
+  }
+
+  function setSourceReady(ready) {
+    if (sourceConfigReady === ready) return
+    sourceConfigReady = ready
+    previewAddress()
+    updateControls()
   }
 
   async function sourceRequest(path, timeout, code) {
@@ -154,6 +165,10 @@
       if (current !== read || sourcePanel.hidden) return
       card.hidden = false
       statusExpired = false
+      const currentSource = status.role === 'source' && status.loadedRevision === (saved.configRevision ?? null)
+      const applied = currentSource && Boolean(saved.configRevision) && status.appliedRevision === saved.configRevision
+      const repairable = status.phase === 'disabled' || (status.phase === 'blocked' && status.failure?.stage === 'options')
+      setSourceReady(applied || (currentSource && repairable))
       text('source-report-address', status.centerAddress ?? '—')
       text('source-report-attempt', () => displayTime(status.lastAttemptAt))
       text('source-report-synced', () => displayTime(status.lastSyncedAt))
@@ -161,8 +176,14 @@
         : status.cleanupState === 'deleted' ? () => t('The hub database was deleted.') : status.cleanupState === 'retrying' ? () => t('Hub database cleanup is waiting to retry.')
           : status.cleanupState === 'identity_changed' ? () => t('The hub database was replaced. Check the cleanup status.') : ''
       message('source-report-cleanup', cleanup)
-      if (status.role !== 'source' || status.appliedRevision !== saved.configRevision) {
-        if (status.loadedRevision === saved.configRevision && ['blocked', 'retrying'].includes(status.phase)) {
+      if (!applied) {
+        if (currentSource && status.phase === 'starting') {
+          report(() => t('Starting'), 'pending')
+        } else if (currentSource && status.phase === 'waiting_lock') {
+          report(() => t('Waiting for the previous host to hand over'), 'pending')
+        } else if (currentSource && status.phase === 'retrying') {
+          report(() => t('Waiting for the local Magpie gateway'), 'pending')
+        } else if (currentSource && status.phase === 'blocked') {
           const issue = status.failure?.code
           if (status.failure?.stage === 'source' || upgradeLabels.has(issue) || aggregateFailures.has(issue) || stateFailures.has(issue)) showReportState(status)
           else report(() => t('The background worker is not ready'), 'error', () => t('Check the plugin logs.'))
@@ -174,6 +195,7 @@
       showReportState(status)
     } catch (error) {
       if (current !== read || sourcePanel.hidden) return
+      setSourceReady(false)
       statusExpired = error.message === 'enrollment_session_expired'
       if (waitingForAdoption && !statusExpired) return
       card.hidden = false
@@ -185,6 +207,7 @@
       if (current === read) {
         statusFeedback = undefined
         statusReading = false
+        nextStatusAt = performance.now() + (sourceConfigReady ? 15_000 : 2_000)
         updateControls()
       }
     }
@@ -197,7 +220,7 @@
     const code = input.value.trim()
     const preview = element('source-preview')
     preview.hidden = true
-    if (!code) return
+    if (!code || !sourceConfigReady) return
     previewTimer = setTimeout(async () => {
       const controller = new AbortController()
       previewFeedback = controller
@@ -243,15 +266,19 @@
     const feedback = choosing ? 'role-feedback' : 'source-feedback'
     if (state.result === 'writing') message(feedback, choosing ? () => t('Saving the role…') : () => t('Saving settings…'))
     if (state.result === 'confirmed') {
-      if (servicePage && !choosing && options.roleOf(saved) === 'source') {
+      if (servicePage && options.roleOf(saved) === 'source') {
         input.value = ''
-        previewAddress()
+        setSourceReady(false)
         message('source-feedback', '')
         report(() => t('Waiting for settings to take effect'), 'pending')
-        void observeAdoption(true)
+        if (choosing) {
+          waitingForRoleAdoption = true
+          message('role-feedback', '')
+          location.replace(entryPage)
+        } else void observeAdoption(true)
         return
       }
-      location.replace(servicePage ? new URL('?view=source', service).href : 'index.html')
+      location.replace(entryPage)
       return
     }
     if (state.result === 'readback_failed') message(feedback, choosing ? () => t('Role save unconfirmed. Select Read again.') : () => t('Settings save unconfirmed. Refresh the status.'))
@@ -278,18 +305,22 @@
   function show() {
     const role = options.roleOf(saved)
     const params = new URL(location.href).searchParams
-    const requestedChoice = params.get('role') === 'choose'
+    const requestedChoice = params.get('role') === 'choose' || new URLSearchParams(location.hash.slice(1)).get('role') === 'choose'
     const choosing = !role || requestedChoice
-    if (!servicePage && service && choosing && role === 'center') {
-      location.replace(new URL('?view=source&role=choose', service).href)
-      return
+    const nativeService = !servicePage && (service?.href || options.desktopSourceLink(location.href, saved.servicePort))
+    if (nativeService && choosing && role) {
+      const choice = options.servicePageLink(nativeService, 'source', true)
+      if (choice) {
+        location.replace(choice)
+        return
+      }
     }
-    if (servicePage && !requestedChoice && role !== 'source') {
-      location.replace(entryPage)
+    if (servicePage && !requestedChoice && role === 'center') {
+      location.replace(centerPage)
       return
     }
     if (!choosing && !servicePage && role === 'source') {
-      const target = service ? new URL('?view=source', service).href : options.desktopSourceLink(location.href, saved.servicePort)
+      const target = nativeService && options.servicePageLink(nativeService, 'source')
       if (target) {
         location.replace(target)
         return
@@ -298,7 +329,9 @@
     const showSource = !choosing && role === 'source'
     rolePanel.hidden = !choosing
     sourcePanel.hidden = !showSource
+    if (!showSource) setSourceReady(false)
     element('cancel-role').hidden = !role
+    if (servicePage) element('cancel-role').href = role === 'center' ? centerPage : entryPage
     text('source-role-link', () => t('Change device role'))
     element('loading-message').hidden = true
     if (choosing || showSource) {
@@ -307,7 +340,10 @@
         for (const id of ['source-report-group', 'source-enrollment-heading', 'source-enrollment-row', 'source-enrollment-actions']) {
           element(id).hidden = !servicePage
         }
-        if (servicePage) void observeAdoption()
+        if (servicePage) {
+          void observeAdoption(waitingForRoleAdoption)
+          waitingForRoleAdoption = false
+        }
         else message('source-feedback', () => t('Source setup is unavailable. Reopen the plugin page.'))
       }
       return
@@ -319,6 +355,8 @@
     }
     else {
       message('loading-message', () => t('Open the usage overview in Magpie Web on the hub.'))
+      const target = nativeService && options.servicePageLink(nativeService, 'center-setup')
+      if (target) element('settings-link').href = target
       element('settings-link').hidden = false
     }
   }
@@ -362,7 +400,8 @@
     if (savePending) { await session.refresh(); return }
     const selection = new FormData(event.currentTarget).get('device-role')
     if (selection === 'center') {
-      location.assign(service ? new URL('?view=center-setup', service).href : 'settings.html?setup=1')
+      const target = servicePage ? centerPage : options.servicePageLink(service?.href || options.desktopSourceLink(location.href, saved.servicePort), 'center-setup')
+      location.assign(target || 'settings.html?setup=1')
       return
     }
     if (selection !== 'source') return
@@ -377,7 +416,7 @@
       updateControls()
     }
   })
-  window.addEventListener('popstate', () => { if (saved) show() })
+  window.addEventListener('hashchange', () => { if (saved) show() })
   input.addEventListener('input', () => {
     input.removeAttribute('aria-invalid')
     if (!savePending) message('source-feedback', '')
@@ -407,6 +446,10 @@
       await session.submit(options.sourcePatch(enrollment.enrollmentFile, saved.source?.requestTimeoutSec))
     } catch (error) {
       const code = error.message
+      if (code === 'source_starting') {
+        setSourceReady(false)
+        void observeAdoption(true)
+      }
       message('source-feedback', Object.hasOwn(enrollmentMessages, code)
         ? () => t(enrollmentMessages[code]) : () => t('Could not save enrollment settings. Try again.'))
       if (code === 'enrollment_invalid' || code === 'enrollment_expired') input.setAttribute('aria-invalid', 'true')
@@ -430,14 +473,15 @@
     button.addEventListener('click', () => element('switch-confirm').close(button.value))
   }
   setInterval(() => {
-    if (servicePage && window.usageHubHost.connected && window.usageHubHost.visible && document.visibilityState !== 'hidden') void showStatus()
-  }, 15_000)
+    if (servicePage && window.usageHubHost.connected && window.usageHubHost.visible && document.visibilityState !== 'hidden'
+      && !statusFeedback && performance.now() >= nextStatusAt) void showStatus()
+  }, 1_000)
 
   void (async () => {
     try {
       if (servicePage) {
         service = new URL('./', location.href)
-        element('source-role-link').href = `${entryPage}?role=choose`
+        element('source-role-link').href = roleChoicePage
         element('cancel-role').href = entryPage
       }
       await session.refresh()

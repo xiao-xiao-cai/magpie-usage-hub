@@ -5,7 +5,7 @@
   let receivedTheme = false
   let receivedLanguage = false
   let receivedVisibility = false
-  const desktopPage = document.body?.hasAttribute('data-source-desktop')
+  const desktopPage = document.body?.hasAttribute('data-desktop-service')
   const desktopEntry = desktopPage && window.usageHubOptions.desktopEntryLink(new URLSearchParams(location.hash.slice(1)).get('entry'))
   const desktopUrl = desktopEntry ? new URL(desktopEntry) : null
   const origin = desktopPage ? desktopUrl?.origin : new URL(location.href).origin

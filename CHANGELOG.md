@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 2.2.0 - 2026-12-11
+
+### 🌐 English
+
+#### 🐛 Fixes
+
+- Start the source page service earlier during background initialization. Keep source configuration available while the worker waits for the previous instance, preserve enrollment drafts, and restore enrollment actions automatically when the saved settings take effect.
+- Use a shared role selection and settings flow in Magpie Web and the desktop client. Keep navigation within the page service during role changes and wait for the background worker to apply the saved revision, resolving the desktop connection error when returning from source setup.
+
+### 🌐 简体中文
+
+#### 🐛 修复
+
+- 提前启动来源页面服务，后台等待上一宿主交接时仍可打开来源配置。保留接入码草稿，配置生效后自动恢复接入操作。
+- 统一 Magpie Web 和客户端的角色选择及配置流程，切换角色时在页面服务内完成导航，并等待后台采用已保存的配置，修复客户端从来源配置返回角色选择时的连接错误。
+
 ## 2.1.1 - 2026-12-11
 
 ### 🌐 English
