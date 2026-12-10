@@ -239,6 +239,7 @@ export function serveDiagnostics(
   adminToken = randomBytes(32).toString('hex'),
   sourcePageToken = randomBytes(32).toString('hex'),
   queryToken = dashboard ? randomBytes(32).toString('hex') : '',
+  waitForSourceReady = false,
 ) {
   const enrollment = hostDirectory ? createSourceEnrollment(hostDirectory) : undefined
   return Bun.serve({
@@ -268,6 +269,9 @@ export function serveDiagnostics(
         if (!admits(request, adminHeader, adminToken)) {
           return Response.json({ error: { code: 'admin_token_invalid' } }, { status: 403, headers })
         }
+        if (waitForSourceReady && !diagnostics.getStatus().ready) {
+          return Response.json({ error: { code: 'source_starting' } }, { status: 503, headers })
+        }
         headers.set('Content-Type', 'application/json; charset=utf-8')
         return testListener(request, diagnostics, headers)
       }
@@ -281,6 +285,9 @@ export function serveDiagnostics(
           return Response.json({ error: { code: 'enrollment_session_expired' } }, { status: 403, headers })
         }
         if (sourceStatus) return Response.json(diagnostics.getSourceStatus(), { headers })
+        if (waitForSourceReady && !diagnostics.getStatus().ready) {
+          return Response.json({ error: { code: 'source_starting' } }, { status: 503, headers })
+        }
         const result = await enrollment(request, preview)
         headers.set('Content-Type', 'application/json; charset=utf-8')
         return new Response(result.body, { status: result.status, headers })
@@ -317,25 +324,25 @@ export function serveDiagnostics(
       }
       // A pending center revision still uses the overview entry while the worker changes roles.
       const entryView = url.searchParams.get('view') ?? (source && !url.search ? 'source' : null)
+      const desktop = path === '/' && (entryView === 'source-desktop' || entryView === 'center-setup-desktop')
       const pageDocument = path === '/' || (!source && path === '/configuration/') || (dashboard && path === '/dashboard/')
       if (pageDocument) {
         headers.delete('Access-Control-Allow-Origin')
         headers.set('Content-Type', 'text/html; charset=utf-8')
         headers.set('Content-Security-Policy', `${headers.get('Content-Security-Policy')}; frame-ancestors 'self'`)
       }
-      if (path === '/' && entryView === 'center-setup') {
+      if (desktop) {
+        const local = `http://127.0.0.1:${server.port}`
+        headers.set('Content-Security-Policy', `sandbox allow-scripts; default-src 'none'; script-src ${local}; style-src ${local}; connect-src ${local}; base-uri 'none'; form-action 'none'; frame-ancestors http://wails.localhost wails://localhost`)
+      }
+      if (path === '/' && (entryView === 'center-setup' || entryView === 'center-setup-desktop')) {
         const template = await Bun.file(new URL('../page/settings.html', import.meta.url)).text()
-        return new Response(useServiceBridge(template).replace('<body>', '<body data-center-setup-service>')
+        return new Response(useServiceBridge(template).replace('<body>', desktop ? '<body data-center-setup-service data-desktop-service>' : '<body data-center-setup-service>')
           .replace('</head>', `<meta name="usage-admin-token" content="${adminToken}">\n</head>`), { headers })
       }
       if (path === '/' && (entryView === 'source' || entryView === 'source-desktop')) {
-        const desktop = entryView === 'source-desktop'
-        if (desktop) {
-          const local = `http://127.0.0.1:${server.port}`
-          headers.set('Content-Security-Policy', `sandbox allow-scripts; default-src 'none'; script-src ${local}; style-src ${local}; connect-src ${local}; base-uri 'none'; form-action 'none'; frame-ancestors http://wails.localhost wails://localhost`)
-        }
         const template = await Bun.file(new URL('../page/index.html', import.meta.url)).text()
-        return new Response(useServiceBridge(template).replace('<body>', desktop ? '<body data-source-service data-source-desktop>' : '<body data-source-service>')
+        return new Response(useServiceBridge(template).replace('<body>', desktop ? '<body data-source-service data-desktop-service>' : '<body data-source-service>')
           .replace('</head>', `<meta name="usage-enrollment-token" content="${enrollment ? sourcePageToken : ''}">\n</head>`)
           .replace('src="entry.js"', 'src="source-entry.js"'), { headers })
       }
@@ -379,7 +386,8 @@ export function serveDiagnostics(
 
 export function startDiagnostics(
   diagnostics: Diagnostics, dashboard?: DashboardQuery, manage?: ManageSources, hostDirectory?: string, port = diagnosticPort,
-): void {
+  waitForSourceReady = false,
+) {
   const sourceToken = hostDirectory ? readPageToken(hostDirectory, 'source-page').catch(() => {
     console.warn('[magpie-usage-hub]', '{"status":"source_page_session_not_persistent"}')
     return undefined
@@ -393,9 +401,17 @@ export function startDiagnostics(
     return undefined
   }) : Promise.resolve(undefined)
   let reported = false
+  let stopped = false
+  let listener: ReturnType<typeof serveDiagnostics> | undefined
+  let retry: ReturnType<typeof setTimeout> | undefined
+  const listening = Promise.withResolvers<void>()
   async function listen() {
     try {
-      serveDiagnostics(diagnostics, port, dashboard, manage, hostDirectory, await adminToken, await sourceToken, await queryToken).unref()
+      const [admin, source, query] = await Promise.all([adminToken, sourceToken, queryToken])
+      if (stopped) return
+      listener = serveDiagnostics(diagnostics, port, dashboard, manage, hostDirectory, admin, source, query, waitForSourceReady)
+      listener.unref()
+      listening.resolve()
       if (reported) console.info('[magpie-usage-hub]', '{"status":"diagnostic_ready"}')
     } catch (error) {
       if (!reported) {
@@ -404,8 +420,16 @@ export function startDiagnostics(
         console.warn('[magpie-usage-hub]', JSON.stringify({ status: 'diagnostic_unavailable', code, port }))
         reported = true
       }
-      setTimeout(listen, 1_000).unref()
+      if (!stopped) retry = setTimeout(listen, 1_000).unref()
     }
   }
   void listen()
+  return {
+    listening: listening.promise,
+    stop() {
+      stopped = true
+      clearTimeout(retry)
+      void listener?.stop(true)
+    },
+  }
 }

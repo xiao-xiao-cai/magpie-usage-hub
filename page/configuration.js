@@ -9,10 +9,11 @@
   const element = id => document.getElementById(id)
   const inputs = Object.fromEntries(Object.keys(options.settingsView({})).map(name => [name, element(name)]))
   const setupService = document.body?.hasAttribute('data-center-setup-service')
+  const desktopPage = setupService && document.body?.hasAttribute('data-desktop-service')
   const setup = setupService || !config && new URL(location.href).searchParams.get('setup') === '1'
   const setupBack = element('center-setup-back')
   setupBack.hidden = !setup
-  if (setupService) setupBack.href = '../../index.html?role=choose'
+  if (setupService) setupBack.href = options.servicePageLink(location.href, 'source', true)
   const usesPageService = config || setupService
   const service = usesPageService ? new URL(config?.url('./') ?? './', location.href) : null
   const testButton = element('test-listener')
@@ -24,7 +25,7 @@
   const testUrl = usesPageService && /^[0-9a-f]{64}$/u.test(adminToken ?? '')
     && (config?.url('api/center-listener/test') ?? new URL('api/center-listener/test', location.href).href)
   const changeRole = element('change-role')
-  if (config) changeRole.href = config.url('../../index.html?role=choose')
+  if (usesPageService) changeRole.href = options.servicePageLink(location.href, 'source', true)
   const form = element('settings-form')
   const saveButton = element('save-settings')
   const continueLink = element('continue-to-sources')
@@ -198,6 +199,12 @@
     const uncertain = snapshot?.pending || snapshot?.differences || snapshot?.result === 'read_failed'
     const ready = !uncertain && applied()
     const savedCenter = options.centerEnabled(saved) && options.revision(saved?.configRevision)
+    if (desktopPage) {
+      const roleVisible = Boolean(savedCenter && runtime?.loadedRevision === saved.configRevision)
+      setupBack.hidden = roleVisible
+      element('device-role-group').hidden = !roleVisible
+      element('desktop-center-hint').hidden = !savedCenter
+    }
     saveButton.disabled = !saved || Boolean(busy || uncertain) || !dirty && Boolean(savedCenter)
     continueLink.hidden = !config || !ready || Boolean(dirty || busy)
     element('settings-fields').disabled = !saved || Boolean(saving || snapshot?.pending)
@@ -235,7 +242,7 @@
         if (statusRequest === request) statusRequest = undefined
       }
       updateActions()
-      if (applied() && setupService && !hasDraft() && !snapshot.pending && !snapshot.differences && !leaving) {
+      if (applied() && setupService && !desktopPage && !hasDraft() && !snapshot.pending && !snapshot.differences && !leaving) {
         location.replace(new URL('configuration/#view=settings', service).href)
       }
       return applied()
@@ -304,7 +311,7 @@
       renderSettings(state.saved, submitted)
       submitted = undefined
     } else if (state.saved && state.saved !== saved) renderSettings(state.saved)
-    element('device-role-group').hidden = setup || !options.centerEnabled(saved)
+    if (!desktopPage) element('device-role-group').hidden = setup || !options.centerEnabled(saved)
     updateDiagnosticLink()
     const busy = writing || refreshing
     if (saved && setup && !setupService) {

@@ -108,6 +108,24 @@ const usageHubOptions = (() => {
     return target.href
   }
 
+  function servicePageLink(current, view, choosing = false) {
+    try {
+      const url = new URL(current)
+      if (!['source', 'center-setup'].includes(view) || url.username || url.password) return ''
+      const desktop = url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.pathname === '/'
+      const entry = desktop ? desktopEntryLink(new URLSearchParams(url.hash.slice(1)).get('entry')) : ''
+      if (desktop ? !entry : !['http:', 'https:'].includes(url.protocol)
+        || !/\/_magpie\/service\/(?:configuration\/)?$/u.test(url.pathname)) return ''
+      const target = new URL(url.pathname.endsWith('/configuration/') ? '../' : './', url)
+      target.searchParams.set('view', desktop ? `${view}-desktop` : view)
+      const fragment = new URLSearchParams()
+      if (entry) fragment.set('entry', entry)
+      if (choosing) fragment.set('role', 'choose')
+      target.hash = fragment.toString()
+      return target.href
+    } catch { return '' }
+  }
+
   function gatewayUrl(value) {
     if (typeof value !== 'string' || !/^https?:\/\/[^/?#@\\\s\u0000-\u001f\u007f]+\/?$/i.test(value)) return ''
     try {
@@ -448,7 +466,7 @@ const usageHubOptions = (() => {
   }
 
   return { FieldError, revision, createId, centerEnabled, dashboardSearch, dashboardTimestamp, pageServiceLink,
-    desktopEntryLink, desktopSourceLink, sourceFragment, settingsView, settingsPatch, listenerSettings, reportAddress, sourcePatch, roleOf, serviceStatus,
+    desktopEntryLink, desktopSourceLink, servicePageLink, sourceFragment, settingsView, settingsPatch, listenerSettings, reportAddress, sourcePatch, roleOf, serviceStatus,
     loadingDelay, waitForRead, deferLoading, createSession }
 })()
 if (typeof window !== 'undefined') window.usageHubOptions = usageHubOptions

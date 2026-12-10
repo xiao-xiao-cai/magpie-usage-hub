@@ -1,13 +1,71 @@
 import { expect, test } from 'bun:test'
-import { mkdtemp, rmdir, unlink } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, rmdir, unlink } from 'node:fs/promises'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDiagnostics, serveDiagnostics } from '../../src/diagnostics.ts'
 import { requestDirect } from '../../src/gateway/direct.ts'
 import { isPrivateAddress } from '../../src/gateway/address.ts'
 import { readPageToken } from '../../src/state/management.ts'
+import { tryAcquireRoleLock } from '../../src/state/lock.ts'
 
 const revision = 'b02166b2-07f4-4208-aa01-8dfb9acf244e'
+
+test('source page listens while the previous worker holds the role lock', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'muh-source-startup-'))
+  const state = join(directory, 'magpie-usage-hub')
+  await mkdir(state)
+  const lock = await tryAcquireRoleLock(state)
+  if (!lock) throw new Error('fixture lock unavailable')
+  const gateway = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => Response.json({ name: 'magpie', pid: process.pid }) })
+  const reservation = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() })
+  const port = reservation.port!
+  await reservation.stop(true)
+  const base = `http://127.0.0.1:${port}/`
+  const module = new URL('../../server.ts', import.meta.url).href
+  const saved = { schema: 2, enabled: true, role: 'source', configRevision: revision, source: {}, servicePort: port }
+  const child = Bun.spawn([process.execPath, '-e', `import plugin from ${JSON.stringify(module)};
+    import { join } from 'node:path';
+    await plugin.server({ directory: process.argv[1] }, JSON.parse(process.argv[2]));
+    await Bun.write(join(process.argv[1], 'entry-returned'), 'ready'); await Bun.sleep(60_000)`, directory, JSON.stringify(saved)], {
+    env: { ...process.env, MAGPIE_ADDR: gateway.url.host }, stdout: 'ignore', stderr: 'ignore',
+  })
+  async function waitForPhase(phase: string) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+      try {
+        const response = await fetch(new URL('api/status', base), { signal: AbortSignal.timeout(200) })
+        const status = await response.json()
+        if (status.phase === phase) return status
+      } catch {}
+      await Bun.sleep(100)
+    }
+    throw new Error(`source status did not reach ${phase}`)
+  }
+  try {
+    for (let attempt = 0; attempt < 50 && !await Bun.file(join(directory, 'entry-returned')).exists(); attempt++) {
+      await Bun.sleep(100)
+    }
+    expect(await Bun.file(join(directory, 'entry-returned')).exists()).toBe(true)
+    expect((await fetch(new URL('api/status', base))).status).toBe(200)
+    expect(await waitForPhase('waiting_lock')).toMatchObject({ role: 'source', ready: false, appliedRevision: null })
+    const markup = await (await fetch(new URL('?view=source-desktop', base))).text()
+    expect(markup).toContain('data-source-service data-desktop-service')
+    const token = /name="usage-enrollment-token" content="([a-f0-9]{64})"/.exec(markup)?.[1]
+    if (!token) throw new Error('fixture page token unavailable')
+    const headers = { Origin: 'null', 'X-Magpie-Usage-Enrollment': token, 'Content-Type': 'application/json' }
+    const post = () => fetch(new URL('api/source-enrollment', base), { method: 'POST', headers, body: '{"code":"invalid"}' })
+    expect((await post()).status).toBe(503)
+    expect(await (await fetch(new URL('api/source-status', base), { headers })).json()).toMatchObject({ phase: 'waiting_lock' })
+    lock.release()
+    expect(await waitForPhase('ready')).toMatchObject({ ready: true, appliedRevision: revision })
+    expect((await post()).status).toBe(400)
+  } finally {
+    child.kill()
+    await child.exited
+    lock.release()
+    await gateway.stop(true)
+    await rm(directory, { recursive: true, force: true })
+  }
+}, 15_000)
 
 test('center setup checks the current draft on the host with an admin page token', async () => {
   const diagnostics = createDiagnostics(revision, 'source')
@@ -259,7 +317,7 @@ test('source enrollment accepts a POST only from a page holding its enrollment t
       'api/usage', 'api/usage/sessions', 'api/usage/hours', 'api/usage/heatmap', 'api/usage-display']) {
       expect((await fetch(new URL(path, server.url))).status).toBe(404)
     }
-    for (const path of ['', '?view=source', '?view=source-desktop', '?view=center-setup', `?revision=${revision}`]) {
+    for (const path of ['', '?view=source', '?view=source-desktop', '?view=center-setup', '?view=center-setup-desktop', `?revision=${revision}`]) {
       const response = await fetch(new URL(path, server.url))
       expect(response.status).toBe(200)
       expect(response.headers.get('content-type')).toContain('text/html')
@@ -281,13 +339,19 @@ test('source enrollment accepts a POST only from a page holding its enrollment t
     if (!token) throw new Error('missing fixture enrollment token')
     const desktop = await fetch(new URL('?view=source-desktop', server.url))
     const desktopMarkup = await desktop.text()
-    expect(desktopMarkup).toContain('data-source-service data-source-desktop')
+    expect(desktopMarkup).toContain('data-source-service data-desktop-service')
     expect(desktopMarkup).toContain(`name="usage-enrollment-token" content="${token}"`)
     expect(desktopMarkup.indexOf('src="host.js"')).toBeGreaterThan(desktopMarkup.indexOf('src="options.js"'))
     const policy = desktop.headers.get('Content-Security-Policy')
     expect(policy).toContain(`connect-src http://127.0.0.1:${server.port}`)
     expect(policy).toContain('sandbox allow-scripts')
     expect(policy).toContain('frame-ancestors http://wails.localhost wails://localhost')
+    const desktopCenter = await fetch(new URL('?view=center-setup-desktop', server.url))
+    const desktopCenterMarkup = await desktopCenter.text()
+    expect(desktopCenterMarkup).toContain('data-center-setup-service data-desktop-service')
+    expect(desktopCenterMarkup).toContain('src="host.js"')
+    expect(desktopCenterMarkup).toContain('id="desktop-center-hint"')
+    expect(desktopCenter.headers.get('content-security-policy')).toBe(policy)
     expect(page.headers.get('Content-Security-Policy')).toContain("frame-ancestors 'self'")
     const url = new URL('api/source-enrollment', server.url)
     const allowed = { Origin: 'null', 'X-Magpie-Usage-Enrollment': token, 'Content-Type': 'application/json' }
