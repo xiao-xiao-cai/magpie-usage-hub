@@ -246,6 +246,7 @@ summary.disclosure::-webkit-details-marker { display: none; }
 
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 [hidden] { display: none !important; }
+:root[data-host-failed] body > :not(.host-failure) { display: none !important; }
 
 .loading-tools, .loading-stats i::before, .loading-stats i::after {
   border-radius: 5px;

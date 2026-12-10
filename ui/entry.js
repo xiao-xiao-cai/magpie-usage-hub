@@ -1,5 +1,6 @@
 const { t, text: localText } = window.usageHubLocale
 void (async () => {
+  if (!await window.usageHubHost.ready) return
   const back = window.usageHubHost.backSearch()
   const isCenter = document.querySelector('meta[name="center-available"]').content === 'yes'
   if (isCenter) {

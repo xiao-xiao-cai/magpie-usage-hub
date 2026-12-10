@@ -14,6 +14,8 @@
   let initialized = false
   let loaded = false
   let timer
+  let hostFailed = false
+  let nativeReady = Promise.resolve(false)
 
   function t(key, variables = {}, count) {
     if (typeof key !== 'string') return ''
@@ -78,10 +80,24 @@
     paint()
   }
 
+  function showHostFailure() {
+    if (hostFailed) return
+    hostFailed = true
+    const notice = document.createElement('p')
+    notice.className = 'workspace host-failure'
+    notice.setAttribute('role', 'alert')
+    text(notice, () => t(window.parent === window ? 'No authorized access session is available. Open the plugin in Magpie.' : 'The host has not responded. Reopen the plugin page.'))
+    document.body.append(notice)
+    root.setAttribute('data-host-failed', '')
+    root.hidden = false
+  }
+
   window.usageHubLocale = {
     t,
     text,
     fromHost,
+    showHostFailure,
+    get nativeReady() { return nativeReady },
     get language() { return language },
     date: options => formatter(Intl.DateTimeFormat, options),
     number: options => formatter(Intl.NumberFormat, options),
@@ -90,11 +106,21 @@
   if (window.magpie) {
     let receivedUpdate = fromHost(window.magpie.theme?.lang)
     window.magpie.onTheme?.(theme => { receivedUpdate = fromHost(theme?.lang) || receivedUpdate })
-    void window.magpie.ready?.then(theme => {
-      if (!receivedUpdate) fromHost(theme?.lang)
-      else root.lang = tags[language]
-      if (window.parent !== window) root.hidden = false
-    }).catch(() => {})
+    if (window.parent === window || !window.magpie.ready) showHostFailure()
+    else {
+      nativeReady = new Promise(resolve => {
+        const fail = () => { showHostFailure(); resolve(false) }
+        const hostTimer = setTimeout(fail, 10_000)
+        void window.magpie.ready.then(theme => {
+          clearTimeout(hostTimer)
+          if (hostFailed) return
+          if (!receivedUpdate) fromHost(theme?.lang)
+          else root.lang = tags[language]
+          root.hidden = false
+          resolve(true)
+        }).catch(() => { clearTimeout(hostTimer); fail() })
+      })
+    }
   }
   document.addEventListener('DOMContentLoaded', () => {
     loaded = true

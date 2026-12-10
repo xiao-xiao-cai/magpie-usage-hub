@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+## 2.1.1 - 2026-12-11
+
+### 🌐 English
+
+#### 🐛 Fixes
+
+- Allow plugin pages to load when accessing Magpie Web over LAN HTTP.
+- Use a consistent initialization result for the dashboard and configuration pages. Explain unavailable access sessions and host timeouts, and keep a timed-out initialization stopped until the page is reopened.
+
+### 🌐 简体中文
+
+#### 🐛 修复
+
+- 支持通过局域网 HTTP 地址访问 Magpie Web 时正常打开插件页面。
+- 统一看板和配置页的初始化状态，访问会话不可用或宿主响应超时时显示相应提示，超时后可重新打开页面进行初始化。
+
 ## 2.1.0 - 2026-12-10
 
 ### 🌐 English

@@ -59,7 +59,7 @@ function harness(hash = '', search = `?${backQuery}`) {
   const window = Object.assign(new EventTarget(), {
     location,
     history: { replaceState(_state: unknown, _title: string, value: string) { location.hash = value } },
-    usageHubHost: { backSearch: () => back },
+    usageHubHost: { connected: true, backSearch: () => back },
   })
   let currentView = ''
   const entered: string[] = []
@@ -154,7 +154,7 @@ test('the unavailable center entry opens the shared settings page and preserves 
   const location = new URL(`http://127.0.0.1:3493/?revision=${revision}`)
   Object.assign(document, { querySelector: () => ({ content: 'no' }) })
   runInNewContext(entry, {
-    window: { usageHubHost: { backSearch: () => back }, usageHubLocale: { t: (text: string) => text, text() {} } },
+    window: { usageHubHost: { ready: Promise.resolve(true), backSearch: () => back }, usageHubLocale: { t: (text: string) => text, text() {} } },
     usageHubOptions: { revision: (value: string) => value, async serviceStatus() { return { role: 'center', loadedRevision: revision, phase: 'blocked' } } },
     URL, URLSearchParams, location, document, setTimeout,
   })

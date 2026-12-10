@@ -112,8 +112,8 @@ async function settingsPage(initialRead?: Promise<void>, mode = 'static') {
     document: { documentElement: {}, body: { hasAttribute: () => mode === 'setup' }, addEventListener() {}, getElementById: control, createElement: () => new Control() },
     window: {
       location,
-      magpie: { service, options: bridge },
-      usageHubHost: { visible: true, getOptions: bridge.get, setOptions: bridge.set },
+      magpie: { service, ready: Promise.resolve({ lang: 'zh' }), options: bridge },
+      usageHubHost: { connected: true, visible: true, getOptions: bridge.get, setOptions: bridge.set },
       usageHubConfig: mode === 'config' ? { url: (path: string) => new URL(path, service).href, isActive: () => true,
         setRevision() {}, saved() {}, register(_view: string, panel: { enter(): void }) { enter = panel.enter } } : undefined,
     },
@@ -329,7 +329,7 @@ describe('plugin Options page', () => {
       setAttribute(name: string, value: string) { this.attributes.set(name, value) }
       removeAttribute(name: string) { this.attributes.delete(name) }
     }
-    for (const [desktop, slowReady] of [[false, false], [false, true], [true, false]] as const) {
+    for (const [desktop, slowReady, timedOut] of [[false, false, false], [false, true, false], [false, true, true], [true, false, false]] as const) {
       const controls = new Map<string, Control>()
       function control(id: string) {
         if (!controls.has(id)) controls.set(id, new Control())
@@ -346,10 +346,13 @@ describe('plugin Options page', () => {
       const writes: Options[] = []
       const ready = Promise.withResolvers<void>()
       if (!slowReady) ready.resolve()
-      const bridge = { async get() { return stored }, async set(value: Options) { writes.push(value); stored = value; restarting = true } }
+      let reads = 0
+      const bridge = { async get() { reads++; return stored }, async set(value: Options) { writes.push(value); stored = value; restarting = true } }
       const invalidCodeMessage = '接入码格式不正确，请完整复制后粘贴。'
       const window = Object.assign(new EventTarget(), {
         usageHubLocale: {
+          nativeReady: timedOut ? Promise.resolve(false) : ready.promise.then(() => true),
+          showHostFailure() {},
           t: (key: string) => key === 'The enrollment code is invalid. Copy and paste the full code.' ? invalidCodeMessage : key,
           text: (node: Control, value: string | (() => string)) => {
             node.textContent = typeof value === 'function' ? value() : value
@@ -358,7 +361,7 @@ describe('plugin Options page', () => {
           date: (opts: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en', opts),
         },
         usageHubOptions: page, magpie: { service: '', ready: ready.promise, options: bridge },
-        usageHubHost: { getOptions: bridge.get, setOptions: bridge.set, visible: true },
+        usageHubHost: { connected: true, getOptions: bridge.get, setOptions: bridge.set, visible: true },
       })
       runInNewContext(script, {
         window, location, document: { body: { hasAttribute: () => desktop }, getElementById: control,
@@ -376,6 +379,15 @@ describe('plugin Options page', () => {
             centerAddress: 'http://192.168.0.100:3494', lastSyncedAt: '2026-12-08T00:00:00Z' })
         },
       })
+      if (timedOut) {
+        await Bun.sleep(0)
+        ready.resolve()
+        await Bun.sleep(0)
+        expect(reads).toBe(0)
+        expect(navigations).toEqual([])
+        expect(writes).toEqual([])
+        continue
+      }
       if (slowReady) {
         expect(control('loading-message').hidden).toBe(true)
         await Bun.sleep(220)

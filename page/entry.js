@@ -223,7 +223,10 @@
   const session = options.createSession({
     async get() {
       if (servicePage) return window.usageHubHost.getOptions()
-      await window.magpie.ready
+      if (!await window.usageHubLocale.nativeReady) {
+        window.usageHubLocale.showHostFailure()
+        throw new Error('host_unavailable')
+      }
       const href = options.pageServiceLink(window.magpie.service, location.href)
       if (href) service = new URL(href)
       return window.magpie.options.get()
@@ -427,7 +430,7 @@
     button.addEventListener('click', () => element('switch-confirm').close(button.value))
   }
   setInterval(() => {
-    if (servicePage && window.usageHubHost.visible && document.visibilityState !== 'hidden') void showStatus()
+    if (servicePage && window.usageHubHost.connected && window.usageHubHost.visible && document.visibilityState !== 'hidden') void showStatus()
   }, 15_000)
 
   void (async () => {

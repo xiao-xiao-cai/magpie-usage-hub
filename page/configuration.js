@@ -66,7 +66,10 @@
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('bridge_timeout')), 12_000) }),
         Promise.resolve().then(async () => {
           if (usesPageService) return window.usageHubHost.getOptions()
-          await window.magpie.ready
+          if (!await window.usageHubLocale.nativeReady) {
+            window.usageHubLocale.showHostFailure()
+            throw new Error('host_unavailable')
+          }
           return window.magpie.options.get()
         }),
       ])
@@ -251,7 +254,7 @@
 
   function startStatus() {
     if (!service) return
-    statusTimer ??= setInterval(() => { if (!document.hidden && window.usageHubHost.visible) void checkAdoption() }, 2000)
+    statusTimer ??= setInterval(() => { if (!document.hidden && window.usageHubHost.connected && window.usageHubHost.visible) void checkAdoption() }, 2000)
   }
 
   function renderSettings(newSaved, baseline = options.settingsView(saved ?? {})) {
